@@ -102,8 +102,11 @@ El Worker se autentica como GitHub App (JWT RS256 → installation token limitad
 | `GET /api/sites/:id/config` | `cms.config.json` del repo + rol del usuario |
 | `GET /api/sites/:id/content?path=…` | `{ path, sha, content }` |
 | `PUT /api/sites/:id/content` | `{ path, content, sha, message? }` → commit en la rama del sitio |
+| `DELETE /api/sites/:id/content` | `{ path, sha, message? }` → commit que borra una entrada de una colección folder |
+| `GET /api/sites/:id/collections/:name` | Entradas de una colección folder: `{ entries: [{ slug, files: { [locale]: { path, sha, data } } }] }` (una consulta GraphQL con el texto de los blobs) |
 
 - Requiere sesión y membresía en el sitio. Solo se leen las rutas del contrato (contenido y `schema`) y solo se escriben las de contenido (`{locale}` expandido con `locales`).
+- Colecciones `folder` (#12): `path` es una carpeta; se aceptan `<carpeta>/<slug>.md` con slug `^[a-z0-9-]+$`. En `.md` el `content` es `{ data, body }` (frontmatter YAML con el paquete `yaml`, como el sitio; claves en el orden del esquema) + cuerpo Markdown. Renombrar slug no está soportado.
 - Autor del commit = editor (nombre/email); committer = la app.
 - Conflictos: el `PUT` manda el `sha` leído; si la rama cambió responde `409 { error: "conflict", current }` con la versión actual.
 - Errores: `app_not_installed` (409), `path_not_allowed` (403), `file_not_found` (404), `github_not_configured` (500), `github_error` (502).

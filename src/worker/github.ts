@@ -197,3 +197,68 @@ export async function writeFile(
   const data = await res.json<{ content: { sha: string }; commit: { sha: string } }>();
   return { sha: data.content.sha, commit: data.commit.sha };
 }
+
+/** Borra un archivo con un commit; `sha` es el blob leído (409 `conflict` si la rama tiene otro). */
+export async function deleteFile(
+  env: AppEnv,
+  ref: RepoRef,
+  path: string,
+  sha: string,
+  message: string,
+  author: CommitAuthor,
+): Promise<{ commit: string }> {
+  const token = await installationToken(env, ref.installationId, ref.repo);
+  const res = await gh(`/repos/${ref.repo}/contents/${encodePath(path)}`, token, {
+    method: "DELETE",
+    body: JSON.stringify({ message, sha, branch: ref.branch, author }),
+  });
+  if (res.status === 404) throw new GitHubError(404, "file_not_found");
+  if (res.status === 409 || res.status === 422) throw new GitHubError(409, "conflict");
+  if (!res.ok) await fail(res, `delete ${ref.repo}:${path}`);
+  return { commit: (await res.json<{ commit: { sha: string } }>()).commit.sha };
+}
+
+// ---------- GraphQL: carpetas con el texto de sus archivos en una sola petición ----------
+
+export interface TreeFile {
+  name: string;
+  sha: string;
+  text: string | null; // null si es binario o demasiado grande
+}
+
+/** Archivos (no subcarpetas) de cada carpeta, en el mismo orden; null si la carpeta no existe. */
+export async function listFolders(env: AppEnv, ref: RepoRef, dirs: string[]): Promise<(TreeFile[] | null)[]> {
+  if (dirs.length === 0) return [];
+  const token = await installationToken(env, ref.installationId, ref.repo);
+  const [owner, name] = ref.repo.split("/");
+  const vars = dirs.map((_, i) => `$e${i}: String!`).join(", ");
+  const fields = dirs
+    .map(
+      (_, i) =>
+        `d${i}: object(expression: $e${i}) { ... on Tree { entries { name type oid object { ... on Blob { text isTruncated } } } } }`,
+    )
+    .join("\n");
+  const query = `query($owner: String!, $name: String!, ${vars}) { repository(owner: $owner, name: $name) { ${fields} } }`;
+  const variables: Record<string, string> = { owner: owner!, name: name! };
+  dirs.forEach((d, i) => (variables[`e${i}`] = `${ref.branch}:${d}`));
+
+  const res = await gh("/graphql", token, { method: "POST", body: JSON.stringify({ query, variables }) });
+  if (!res.ok) await fail(res, `graphql ${ref.repo}`);
+  type Entry = { name: string; type: string; oid: string; object: { text: string | null; isTruncated: boolean } | null };
+  const json = await res.json<{
+    data?: { repository: Record<string, { entries?: Entry[] } | null> | null };
+    errors?: unknown[];
+  }>();
+  if (json.errors?.length || !json.data?.repository) {
+    console.error(`[github] graphql ${ref.repo}: ${JSON.stringify(json.errors ?? json).slice(0, 500)}`);
+    throw new GitHubError(502, "github_error");
+  }
+  const repo = json.data.repository;
+  return dirs.map((_, i) => {
+    const tree = repo[`d${i}`];
+    if (!tree?.entries) return null;
+    return tree.entries
+      .filter((e) => e.type === "blob")
+      .map((e) => ({ name: e.name, sha: e.oid, text: e.object && !e.object.isTruncated ? e.object.text : null }));
+  });
+}
