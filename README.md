@@ -66,7 +66,7 @@ Requiere Node 22 (`.node-version`).
 
 ```sh
 npm install
-cp .dev.vars.example .dev.vars   # SESSION_SECRET local
+cp .dev.vars.example .dev.vars   # secretos locales + APP_ENV=development
 npm run db:migrate:local   # crea la D1 local en .wrangler/
 npm run dev                # http://localhost:5173 (UI + /api en workerd)
 ```
@@ -87,7 +87,7 @@ Solo entran usuarios ya dados de alta en `users` (invitación); un email descono
 3. Se crea una sesión en D1 (30 días) y la cookie `cms_session` (httpOnly, `SameSite=Lax`, firmada con `SESSION_SECRET`).
 4. `GET /api/auth/me` · `POST /api/auth/logout`. Para rutas protegidas: middleware `requireAuth` (`c.var.user`).
 
-En local el link se imprime en la consola y miniflare guarda el email en `.wrangler/tmp/email/`. Alta de un usuario:
+En local (`APP_ENV=development` en `.dev.vars`; `wrangler.jsonc` trae `production`) el link se imprime en la consola y miniflare guarda el email en `.wrangler/tmp/email/`. Alta de un usuario:
 
 ```sh
 npx wrangler d1 execute cms --local --command "INSERT INTO users (id, email) VALUES (lower(hex(randomblob(16))), 'tu@correo.com')"
@@ -126,18 +126,13 @@ Local: crear una GitHub App de prueba (permisos *Contents: read & write*, *Metad
 - En el JSON se guarda la URL absoluta (`https://cms.<dominio>/media/…`). El sitio la marca en su esquema con `widget: "image"` y la descarga y optimiza en su build.
 - Local: vite/wrangler simulan el bucket en `.wrangler/`. Ojo: lo que se suba en local queda con URLs `http://localhost:…`.
 
-### Primer despliegue
+### Producción
 
-```sh
-npx wrangler d1 create cms          # copiar el database_id a wrangler.jsonc
-npm run db:migrate:remote
-npx wrangler secret put SESSION_SECRET   # p. ej. `openssl rand -base64 32`
-npx wrangler secret put GITHUB_APP_ID
-npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.private-key.pem
-npx wrangler r2 bucket create cms-media
-# Habilitar el dominio de EMAIL_FROM en Email > Email Sending y poner el remitente real en wrangler.jsonc
-npm run deploy
-```
+https://cms.fernandomelgar.dev — Worker `cms` con D1 `cms`, R2 `cms-media`, email desde `cms@fernandomelgar.dev` y la GitHub App instalada en `fermelgar1/portafolio`. Setup completo (recursos, secretos, alta del owner y pruebas) en el issue #10.
+
+- Desplegar: `npm run deploy`. Migraciones nuevas: `npm run db:migrate:remote` antes del deploy.
+- Email en el plan gratis: solo llega a direcciones verificadas en Email Routing > Destination addresses; cada editor nuevo debe verificarse (o pasar a Workers Paid).
+- Alta de usuarios/sitios: los mismos `INSERT` de la sección de auth con `--remote`.
 
 ## Hoja de ruta (fase 2)
 

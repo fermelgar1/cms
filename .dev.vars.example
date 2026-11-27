@@ -1,3 +1,4 @@
+APP_ENV=development
 SESSION_SECRET=dev-only-cambia-esto-por-32+-bytes-aleatorios
 # GitHub App (#3): id numérico de la app y su clave privada (.pem descargado de GitHub, PKCS#1 o PKCS#8).
 # La clave va en una sola línea con los saltos escapados como \n.
