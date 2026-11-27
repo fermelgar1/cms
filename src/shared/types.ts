@@ -1,4 +1,4 @@
-// Tipos compartidos entre la API (Worker) y la Admin UI. Reflejan migrations/0001_init.sql.
+// Tipos compartidos entre la API (Worker) y la Admin UI. Reflejan migrations/0001_init.sql y 0002_auth.sql.
 
 export const ROLES = ["owner", "editor"] as const;
 export type Role = (typeof ROLES)[number];
@@ -26,6 +26,28 @@ export interface Membership {
   site_id: string;
   role: Role;
   created_at: number;
+}
+
+// 0002_auth.sql — tokens e ids se guardan como SHA-256 hex, nunca en claro.
+export interface LoginToken {
+  token_hash: string;
+  user_id: string;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+}
+
+export interface Session {
+  id_hash: string;
+  user_id: string;
+  created_at: number;
+  expires_at: number;
+}
+
+export type SessionUser = Pick<User, "id" | "email" | "name">;
+
+export interface MeResponse {
+  user: SessionUser;
 }
 
 export interface HealthResponse {

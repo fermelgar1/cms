@@ -20,7 +20,13 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Magic links (#2) vía Cloudflare Email Service. El dominio de EMAIL_FROM debe estar
+  // habilitado para envío en el dashboard (Email > Email Sending) antes de desplegar.
+  "send_email": [{ "name": "EMAIL" }],
   "vars": {
-    "APP_ENV": "development"
+    "APP_ENV": "development",
+    // TODO: remitente real en un dominio verificado de la cuenta.
+    "EMAIL_FROM": "cms@example.com"
   }
+  // Secretos: SESSION_SECRET (firma de la cookie). Local en .dev.vars, remoto con `wrangler secret put`.
 }

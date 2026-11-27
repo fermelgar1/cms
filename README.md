@@ -29,7 +29,8 @@ Un solo Worker sirve la **Admin UI** (SPA estática, React + Vite + Tailwind) y 
 | Admin UI | `src/admin/` → `dist/client` | SPA; rutas desconocidas caen en `index.html` |
 | API | `src/worker/index.ts` | Hono, `basePath("/api")`; `run_worker_first: ["/api/*"]` |
 | Tipos compartidos | `src/shared/types.ts` | Reflejan el esquema de D1 |
-| Base de datos | D1 `cms`, `migrations/` | `users`, `sites`, `memberships` |
+| Base de datos | D1 `cms`, `migrations/` | `users`, `sites`, `memberships`, `login_tokens`, `sessions` |
+| Auth | `src/worker/auth.ts` | Magic link por Cloudflare Email Service (binding `EMAIL`) |
 | Medios | R2 (#5) | — |
 
 ### Modelo de datos (D1)
@@ -64,6 +65,7 @@ Requiere Node 22 (`.node-version`).
 
 ```sh
 npm install
+cp .dev.vars.example .dev.vars   # SESSION_SECRET local
 npm run db:migrate:local   # crea la D1 local en .wrangler/
 npm run dev                # http://localhost:5173 (UI + /api en workerd)
 ```
@@ -75,11 +77,28 @@ npm run dev                # http://localhost:5173 (UI + /api en workerd)
 | `npm run cf-typegen` | Regenera `src/worker/worker-configuration.d.ts` tras cambiar `wrangler.jsonc` |
 | `npm run deploy` | Build + `wrangler deploy` |
 
+### Auth (magic link)
+
+Solo entran usuarios ya dados de alta en `users` (invitación); un email desconocido recibe la misma respuesta pero ningún correo.
+
+1. `POST /api/auth/request {email}` → guarda el hash de un token (15 min, un uso, máx. 3 por ventana) y envía `/login/verify?token=…`.
+2. La SPA en `/login/verify` hace `POST /api/auth/verify {token}` (así los escáneres de email no consumen el token con un GET).
+3. Se crea una sesión en D1 (30 días) y la cookie `cms_session` (httpOnly, `SameSite=Lax`, firmada con `SESSION_SECRET`).
+4. `GET /api/auth/me` · `POST /api/auth/logout`. Para rutas protegidas: middleware `requireAuth` (`c.var.user`).
+
+En local el link se imprime en la consola y miniflare guarda el email en `.wrangler/tmp/email/`. Alta de un usuario:
+
+```sh
+npx wrangler d1 execute cms --local --command "INSERT INTO users (id, email) VALUES (lower(hex(randomblob(16))), 'tu@correo.com')"
+```
+
 ### Primer despliegue
 
 ```sh
 npx wrangler d1 create cms          # copiar el database_id a wrangler.jsonc
 npm run db:migrate:remote
+npx wrangler secret put SESSION_SECRET   # p. ej. `openssl rand -base64 32`
+# Habilitar el dominio de EMAIL_FROM en Email > Email Sending y poner el remitente real en wrangler.jsonc
 npm run deploy
 ```
 

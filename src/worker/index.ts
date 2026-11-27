@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { HealthResponse } from "../shared/types";
+import { auth } from "./auth";
 
 // Solo /api/* llega aquí (ver run_worker_first en wrangler.jsonc); el resto lo sirven los assets.
 const app = new Hono<{ Bindings: Env }>().basePath("/api");
@@ -14,6 +15,8 @@ app.get("/health", async (c) => {
   const body: HealthResponse = { ok: db === "ok", env: c.env.APP_ENV, db };
   return c.json(body, body.ok ? 200 : 503);
 });
+
+app.route("/auth", auth);
 
 app.notFound((c) => c.json({ error: "not_found" }, 404));
 
