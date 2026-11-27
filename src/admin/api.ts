@@ -24,6 +24,18 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 export const post = <T,>(path: string, body?: unknown) => api<T>("POST", path, body);
 export const get = <T,>(path: string) => api<T>("GET", path);
 
+/** Sube los bytes tal cual (Content-Type = tipo de la imagen); la API valida tipo, firma y tamaño. */
+export async function uploadMedia<T>(siteId: string, file: File): Promise<T> {
+  const res = await fetch(`/api/sites/${encodeURIComponent(siteId)}/media?name=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    headers: { "content-type": file.type },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({ error: "invalid_response" }));
+  if (!res.ok) throw new ApiError(res.status, data?.error ? data : { error: "error" });
+  return data as T;
+}
+
 const ERRORS: Record<string, string> = {
   invalid_email: "Email inválido.",
   rate_limited: "Demasiados intentos. Espera unos minutos.",
@@ -35,6 +47,9 @@ const ERRORS: Record<string, string> = {
   invalid_config: "El cms.config.json del sitio no es válido.",
   invalid_json_in_repo: "Un archivo del repositorio no es JSON válido.",
   path_not_allowed: "Ese archivo no está declarado en cms.config.json.",
+  unsupported_type: "Formato no admitido. Usa JPG, PNG, WebP, GIF o AVIF.",
+  file_too_large: "La imagen supera el máximo de 5 MB.",
+  empty_file: "El archivo está vacío.",
   github_error: "GitHub respondió con un error. Inténtalo de nuevo.",
 };
 

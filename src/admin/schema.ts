@@ -1,12 +1,13 @@
 // Subconjunto de JSON Schema que emite `z.toJSONSchema` en los sitios (content/schema.json), más las
-// anotaciones del CMS: `title`, `description` y `widget` ("input" | "textarea").
+// anotaciones del CMS: `title`, `description` y `widget` ("input" | "textarea" | "image";
+// "image" guarda la URL pública de una imagen subida a R2, ver #5).
 // Aquí viven la validación en cliente, los valores por defecto y el diff de la vista previa.
 
 export interface FieldSchema {
   type?: "object" | "array" | "string" | "number" | "integer" | "boolean";
   title?: string;
   description?: string;
-  widget?: "input" | "textarea";
+  widget?: "input" | "textarea" | "image";
   properties?: Record<string, FieldSchema>;
   required?: string[];
   items?: FieldSchema;

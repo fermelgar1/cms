@@ -1,12 +1,16 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type {
-  CmsCollection,
-  ConflictResponse,
-  ContentFile,
-  SaveContentResponse,
-  SiteConfigResponse,
+import {
+  MEDIA_MAX_BYTES,
+  MEDIA_TYPES,
+  type CmsCollection,
+  type ConflictResponse,
+  type ContentFile,
+  type MediaItem,
+  type MediaListResponse,
+  type SaveContentResponse,
+  type SiteConfigResponse,
 } from "../shared/types";
-import { api, ApiError, errorMessage, get } from "./api";
+import { api, ApiError, errorMessage, get, uploadMedia } from "./api";
 import {
   countErrors,
   defaultValue,
@@ -207,6 +211,7 @@ function CollectionEditor({
   const totalErrors = errors.reduce((n, e) => n + e.size, 0);
 
   const ctx: FormCtx = {
+    siteId,
     root: schema,
     docs,
     errors,
@@ -292,6 +297,7 @@ function CollectionEditor({
 // ---------- Formulario ----------
 
 interface FormCtx {
+  siteId: string;
   root: FieldSchema;
   docs: Doc[];
   errors: Errors[];
@@ -566,6 +572,8 @@ function LeafInput({ schema, path, doc, optional }: { schema: FieldSchema; path:
 
   const text = typeof value === "string" ? value : "";
   const onText = (v: string) => set(v === "" && optional ? undefined : v);
+  if (schema.widget === "image")
+    return <ImageInput value={text} onChange={onText} invalid={invalid} a11y={a11y} />;
   if (schema.widget === "textarea")
     return (
       <textarea
@@ -578,6 +586,150 @@ function LeafInput({ schema, path, doc, optional }: { schema: FieldSchema; path:
     );
   return (
     <input type="text" value={text} onChange={(e) => onText(e.target.value)} className={inputCls(invalid)} {...a11y} />
+  );
+}
+
+// ---------- Imágenes (#5) ----------
+
+const ACCEPT = Object.keys(MEDIA_TYPES).join(",");
+const kb = (n: number) => (n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+/** URL de la imagen + subir una nueva o elegir una ya subida del sitio. */
+function ImageInput({
+  value,
+  onChange,
+  invalid,
+  a11y,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  invalid: boolean;
+  a11y: Record<string, unknown>;
+}) {
+  const { siteId } = useContext(FormContext);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+
+  async function upload(file: File) {
+    setError(null);
+    if (!(file.type in MEDIA_TYPES)) return setError(errorMessage(new Error("unsupported_type")));
+    if (file.size > MEDIA_MAX_BYTES) return setError(errorMessage(new Error("file_too_large")));
+    setBusy(true);
+    try {
+      onChange((await uploadMedia<MediaItem>(siteId, file)).url);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      {value && (
+        <img src={value} alt="" className="max-h-32 w-fit max-w-full rounded border border-gray-200 object-contain" />
+      )}
+      <input type="text" value={value} onChange={(e) => onChange(e.target.value)} className={inputCls(invalid)} {...a11y} />
+      <div className="flex gap-2 text-xs">
+        <label className={`rounded border border-gray-300 px-2 py-1 ${busy ? "opacity-50" : "cursor-pointer hover:bg-gray-50"}`}>
+          {busy ? "Subiendo…" : "Subir imagen"}
+          <input
+            type="file"
+            accept={ACCEPT}
+            disabled={busy}
+            className="sr-only"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void upload(f);
+            }}
+          />
+        </label>
+        <button type="button" onClick={() => setPicking(true)} className="rounded border border-gray-300 px-2 py-1 hover:bg-gray-50">
+          Elegir subida
+        </button>
+      </div>
+      {error && <p className="text-xs text-red-600">{error}</p>}
+      {picking && (
+        <MediaPicker
+          siteId={siteId}
+          onPick={(url) => {
+            onChange(url);
+            setPicking(false);
+          }}
+          onClose={() => setPicking(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function MediaPicker({ siteId, onPick, onClose }: { siteId: string; onPick: (url: string) => void; onClose: () => void }) {
+  const [items, setItems] = useState<MediaItem[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load(after: string | null) {
+    setLoading(true);
+    try {
+      const q = after ? `?cursor=${encodeURIComponent(after)}` : "";
+      const res = await get<MediaListResponse>(`/api/sites/${encodeURIComponent(siteId)}/media${q}`);
+      setItems((prev) => (after ? [...prev, ...res.items] : res.items));
+      setCursor(res.cursor);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siteId]);
+
+  return (
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-label="Imágenes del sitio"
+        className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded bg-white shadow-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-gray-200 px-4 py-2">
+          <h2 className="text-sm font-semibold">Imágenes del sitio</h2>
+          <button type="button" onClick={onClose} className="text-sm text-gray-500 hover:text-gray-800">
+            Cerrar
+          </button>
+        </div>
+        <div className="overflow-y-auto p-4">
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          {!error && !loading && items.length === 0 && <p className="text-sm text-gray-500">Aún no hay imágenes.</p>}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(8rem,1fr))] gap-3">
+            {items.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => onPick(m.url)}
+                className="flex flex-col gap-1 rounded border border-gray-200 p-1 text-left hover:border-blue-500"
+              >
+                <img src={m.url} alt="" loading="lazy" className="h-24 w-full object-contain" />
+                <span className="truncate text-xs">{m.name}</span>
+                <span className="text-[10px] text-gray-400">{kb(m.size)}</span>
+              </button>
+            ))}
+          </div>
+          {loading && <p className="mt-3 text-sm text-gray-500">Cargando…</p>}
+          {cursor && !loading && (
+            <button type="button" onClick={() => void load(cursor)} className="mt-3 text-sm text-blue-600 hover:underline">
+              Cargar más
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 

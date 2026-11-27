@@ -9,7 +9,8 @@
   "assets": {
     "not_found_handling": "single-page-application",
     // /api/* siempre va al Worker, nunca al index.html de la SPA.
-    "run_worker_first": ["/api/*"]
+    // /media/* lo sirve el Worker desde R2 (#5).
+    "run_worker_first": ["/api/*", "/media/*"]
   },
   "d1_databases": [
     {
@@ -23,6 +24,9 @@
   // Magic links (#2) vía Cloudflare Email Service. El dominio de EMAIL_FROM debe estar
   // habilitado para envío en el dashboard (Email > Email Sending) antes de desplegar.
   "send_email": [{ "name": "EMAIL" }],
+  // Medios (#5): imágenes subidas desde el editor, servidas públicamente en /media/<key>.
+  // En local wrangler/vite lo simula; en producción crear antes `npx wrangler r2 bucket create cms-media`.
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "cms-media" }],
   "vars": {
     "APP_ENV": "development",
     // TODO: remitente real en un dominio verificado de la cuenta.

@@ -13,6 +13,7 @@ import type {
   SitesResponse,
 } from "../shared/types";
 import { requireAuth, type AuthEnv } from "./auth";
+import { listMedia, uploadMedia } from "./media";
 import { findInstallation, GitHubError, readFile, writeFile, type RepoRef } from "./github";
 
 // Contenido de un sitio leído/commiteado en su repo vía la GitHub App. Solo se tocan los archivos
@@ -128,6 +129,9 @@ sites.put("/:siteId/content", async (c) => {
     return c.json<ConflictResponse>({ error: "conflict", current }, 409);
   }
 });
+
+sites.get("/:siteId/media", (c) => listMedia(c, c.var.site.id));
+sites.post("/:siteId/media", (c) => uploadMedia(c, c.var.site.id, c.var.user.email));
 
 sites.onError(async (err, c) => {
   if (err instanceof SyntaxError) return c.json({ error: "invalid_json_in_repo" }, 422);
