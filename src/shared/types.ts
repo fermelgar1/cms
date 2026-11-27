@@ -114,3 +114,32 @@ export interface ConflictResponse {
 export interface SitesResponse {
   sites: (Pick<Site, "id" | "name" | "repo" | "branch"> & { role: Role })[];
 }
+
+// ---------- #5 Medios en R2 ----------
+
+/** Tipos aceptados → extensión. Sin SVG: se serviría desde el mismo origen que la sesión. */
+export const MEDIA_TYPES = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+} as const;
+export type MediaType = keyof typeof MEDIA_TYPES;
+export const MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Imagen en R2 (key `<siteId>/<sha256>.<ext>`). `url` es lo que se guarda en el JSON del sitio. */
+export interface MediaItem {
+  key: string;
+  url: string;
+  name: string;
+  size: number;
+  contentType: MediaType;
+  uploaded: number; // ms epoch
+}
+
+/** GET /api/sites/:id/media?cursor=… — más recientes primero dentro de cada página. */
+export interface MediaListResponse {
+  items: MediaItem[];
+  cursor: string | null;
+}

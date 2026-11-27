@@ -32,7 +32,7 @@ Un solo Worker sirve la **Admin UI** (SPA estática, React + Vite + Tailwind) y 
 | Base de datos | D1 `cms`, `migrations/` | `users`, `sites`, `memberships`, `login_tokens`, `sessions` |
 | Auth | `src/worker/auth.ts` | Magic link por Cloudflare Email Service (binding `EMAIL`) |
 | Contenido | `src/worker/sites.ts`, `github.ts` | Lee/commitea vía GitHub App (installation tokens) |
-| Medios | R2 (#5) | — |
+| Medios | `src/worker/media.ts`, R2 `cms-media` (binding `MEDIA`) | Subida por la API, servidos públicos en `/media/*` |
 
 ### Modelo de datos (D1)
 
@@ -110,6 +110,19 @@ El Worker se autentica como GitHub App (JWT RS256 → installation token limitad
 
 Local: crear una GitHub App de prueba (permisos *Contents: read & write*, *Metadata: read*), instalarla en el repo y poner `GITHUB_APP_ID` y `GITHUB_APP_PRIVATE_KEY` en `.dev.vars` (ver `.dev.vars.example`).
 
+### Medios (R2)
+
+| Ruta | Qué hace |
+| --- | --- |
+| `POST /api/sites/:id/media?name=…` | Cuerpo = bytes de la imagen, `Content-Type` = su tipo → `MediaItem` (201 nueva, 200 si ya existía) |
+| `GET /api/sites/:id/media?cursor=…` | Imágenes del sitio (100 por página) |
+| `GET /media/<siteId>/<sha256>.<ext>` | Público, `Cache-Control: immutable`, sin sesión (lo descarga el build del sitio) |
+
+- Requiere sesión y membresía (owner o editor). JPG, PNG, WebP, GIF o AVIF, máx. 5 MB; el tipo declarado debe coincidir con la firma de los bytes. Sin SVG (se serviría en el mismo origen que la cookie de sesión).
+- La key es el SHA-256 del contenido: subir la misma imagen dos veces no duplica.
+- En el JSON se guarda la URL absoluta (`https://cms.<dominio>/media/…`). El sitio la marca en su esquema con `widget: "image"` y la descarga y optimiza en su build.
+- Local: vite/wrangler simulan el bucket en `.wrangler/`. Ojo: lo que se suba en local queda con URLs `http://localhost:…`.
+
 ### Primer despliegue
 
 ```sh
@@ -118,6 +131,7 @@ npm run db:migrate:remote
 npx wrangler secret put SESSION_SECRET   # p. ej. `openssl rand -base64 32`
 npx wrangler secret put GITHUB_APP_ID
 npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.private-key.pem
+npx wrangler r2 bucket create cms-media
 # Habilitar el dominio de EMAIL_FROM en Email > Email Sending y poner el remitente real en wrangler.jsonc
 npm run deploy
 ```

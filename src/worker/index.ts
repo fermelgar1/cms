@@ -1,12 +1,14 @@
 import { Hono } from "hono";
 import type { HealthResponse } from "../shared/types";
 import { auth } from "./auth";
+import { media } from "./media";
 import { sites } from "./sites";
 
-// Solo /api/* llega aquí (ver run_worker_first en wrangler.jsonc); el resto lo sirven los assets.
-const app = new Hono<{ Bindings: Env }>().basePath("/api");
+// Solo /api/* y /media/* llegan aquí (ver run_worker_first en wrangler.jsonc); el resto lo sirven los assets.
+const app = new Hono<{ Bindings: Env }>();
+const api = app.basePath("/api");
 
-app.get("/health", async (c) => {
+api.get("/health", async (c) => {
   let db: HealthResponse["db"] = "ok";
   try {
     await c.env.DB.prepare("SELECT 1").first();
@@ -17,8 +19,9 @@ app.get("/health", async (c) => {
   return c.json(body, body.ok ? 200 : 503);
 });
 
-app.route("/auth", auth);
-app.route("/sites", sites);
+api.route("/auth", auth);
+api.route("/sites", sites);
+app.route("/media", media);
 
 app.notFound((c) => c.json({ error: "not_found" }, 404));
 
