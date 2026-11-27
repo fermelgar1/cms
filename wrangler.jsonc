@@ -28,5 +28,6 @@
     // TODO: remitente real en un dominio verificado de la cuenta.
     "EMAIL_FROM": "cms@example.com"
   }
-  // Secretos: SESSION_SECRET (firma de la cookie). Local en .dev.vars, remoto con `wrangler secret put`.
+  // Secretos: SESSION_SECRET (firma de la cookie), GITHUB_APP_ID y GITHUB_APP_PRIVATE_KEY (#3).
+  // Local en .dev.vars, remoto con `wrangler secret put`.
 }
