@@ -1,0 +1,26 @@
+// Un solo Worker: API en /api/* + Admin UI (SPA estática de dist/client) en el mismo origen,
+// así la cookie de sesión httpOnly (#2) no necesita CORS ni SameSite=None.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cms",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-25",
+  "observability": { "enabled": true },
+  "assets": {
+    "not_found_handling": "single-page-application",
+    // /api/* siempre va al Worker, nunca al index.html de la SPA.
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cms",
+      // TODO: reemplazar con el id real de `npx wrangler d1 create cms` antes de desplegar.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "development"
+  }
+}
