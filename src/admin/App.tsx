@@ -1,37 +1,32 @@
-import { useEffect, useState, type FormEvent } from "react";
-import type { MeResponse, SessionUser } from "../shared/types";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import type { MeResponse, SessionUser, SitesResponse } from "../shared/types";
+import { errorMessage as message, get, post } from "./api";
+import { Editor } from "./Editor";
 
-type ApiError = { error: string };
-
-async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = (await res.json()) as T | ApiError;
-  if (!res.ok) throw new Error((data as ApiError).error ?? "error");
-  return data as T;
-}
-
-const ERRORS: Record<string, string> = {
-  invalid_email: "Email inválido.",
-  rate_limited: "Demasiados intentos. Espera unos minutos.",
-  invalid_token: "El enlace no es válido o ya expiró. Pide uno nuevo.",
-};
-const message = (e: unknown) => ERRORS[(e as Error).message] ?? "Algo salió mal. Inténtalo de nuevo.";
-
+// Rutas: /login/verify (magic link), / (sitios del usuario), /sites/:id (editor).
 export function App() {
   const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
+  const [path, setPath] = useState(location.pathname);
 
   useEffect(() => {
     fetch("/api/auth/me")
       .then((r) => (r.ok ? (r.json() as Promise<MeResponse>) : null))
       .then((d) => setUser(d?.user ?? null))
       .catch(() => setUser(null));
+    const onPop = () => setPath(location.pathname);
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
   }, []);
 
-  if (location.pathname === "/login/verify") return <Verify />;
+  const navigate = useCallback((to: string) => {
+    history.pushState(null, "", to);
+    setPath(to);
+  }, []);
+
+  if (path === "/login/verify") return <Verify />;
+
+  const siteMatch = /^\/sites\/([^/]+)\/?$/.exec(path);
+  if (user && siteMatch) return <Editor siteId={decodeURIComponent(siteMatch[1]!)} navigate={navigate} />;
 
   return (
     <main className="mx-auto max-w-xl p-8 font-sans">
@@ -39,7 +34,7 @@ export function App() {
       {user === undefined ? (
         <p className="mt-6 text-sm text-gray-500">…</p>
       ) : user ? (
-        <Home user={user} onLogout={() => setUser(null)} />
+        <Home user={user} onLogout={() => setUser(null)} navigate={navigate} />
       ) : (
         <Login />
       )}
@@ -133,18 +128,59 @@ function Verify() {
   );
 }
 
-function Home({ user, onLogout }: { user: SessionUser; onLogout: () => void }) {
+function Home({
+  user,
+  onLogout,
+  navigate,
+}: {
+  user: SessionUser;
+  onLogout: () => void;
+  navigate: (to: string) => void;
+}) {
+  const [sites, setSites] = useState<SitesResponse["sites"] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    get<SitesResponse>("/api/sites")
+      .then((d) => setSites(d.sites))
+      .catch((e) => setError(message(e)));
+  }, []);
+
   return (
     <div className="mt-6">
-      <p>
-        Sesión iniciada como <strong>{user.email}</strong>.
+      <h2 className="text-sm font-semibold text-gray-700">Tus sitios</h2>
+      {error ? (
+        <p className="mt-2 text-sm text-red-600" role="alert">
+          {error}
+        </p>
+      ) : !sites ? (
+        <p className="mt-2 text-sm text-gray-500">…</p>
+      ) : sites.length === 0 ? (
+        <p className="mt-2 text-sm text-gray-500">Aún no tienes acceso a ningún sitio.</p>
+      ) : (
+        <ul className="mt-2 divide-y divide-gray-200 rounded border border-gray-200">
+          {sites.map((s) => (
+            <li key={s.id}>
+              <a
+                href={`/sites/${encodeURIComponent(s.id)}`}
+                onClick={(e) => (e.preventDefault(), navigate(`/sites/${encodeURIComponent(s.id)}`))}
+                className="block px-4 py-3 hover:bg-gray-50"
+              >
+                <span className="font-medium">{s.name}</span>
+                <span className="ml-2 text-xs text-gray-500">
+                  {s.repo} · {s.branch} · {s.role}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-8 text-sm text-gray-600">
+        Sesión iniciada como <strong>{user.email}</strong>.{" "}
+        <button onClick={() => post("/api/auth/logout").then(onLogout)} className="underline">
+          Cerrar sesión
+        </button>
       </p>
-      <button
-        onClick={() => post("/api/auth/logout").then(onLogout)}
-        className="mt-4 rounded border border-gray-300 px-3 py-1 text-sm"
-      >
-        Cerrar sesión
-      </button>
     </div>
   );
 }

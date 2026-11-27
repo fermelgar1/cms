@@ -1,0 +1,42 @@
+// Cliente de /api: JSON en ambos sentidos; los errores llegan como `{ error: "codigo" }`.
+
+export class ApiError extends Error {
+  status: number;
+  data: { error: string } & Record<string, unknown>;
+  constructor(status: number, data: { error: string } & Record<string, unknown>) {
+    super(data.error);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({ error: "invalid_response" }));
+  if (!res.ok) throw new ApiError(res.status, data?.error ? data : { error: "error" });
+  return data as T;
+}
+
+export const post = <T,>(path: string, body?: unknown) => api<T>("POST", path, body);
+export const get = <T,>(path: string) => api<T>("GET", path);
+
+const ERRORS: Record<string, string> = {
+  invalid_email: "Email inválido.",
+  rate_limited: "Demasiados intentos. Espera unos minutos.",
+  invalid_token: "El enlace no es válido o ya expiró. Pide uno nuevo.",
+  unauthorized: "Tu sesión expiró. Vuelve a entrar.",
+  site_not_found: "Ese sitio no existe o no tienes acceso.",
+  app_not_installed: "La GitHub App no está instalada en el repositorio del sitio.",
+  file_not_found: "El archivo no existe en la rama del sitio.",
+  invalid_config: "El cms.config.json del sitio no es válido.",
+  invalid_json_in_repo: "Un archivo del repositorio no es JSON válido.",
+  path_not_allowed: "Ese archivo no está declarado en cms.config.json.",
+  github_error: "GitHub respondió con un error. Inténtalo de nuevo.",
+};
+
+export const errorMessage = (e: unknown) =>
+  ERRORS[(e as Error)?.message] ?? "Algo salió mal. Inténtalo de nuevo.";

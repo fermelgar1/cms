@@ -107,3 +107,10 @@ export interface ConflictResponse {
   error: "conflict";
   current: ContentFile | null;
 }
+
+// ---------- #4 Editor ----------
+
+/** GET /api/sites — sitios de los que el usuario es miembro. */
+export interface SitesResponse {
+  sites: (Pick<Site, "id" | "name" | "repo" | "branch"> & { role: Role })[];
+}
