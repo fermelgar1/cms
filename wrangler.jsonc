@@ -16,21 +16,21 @@
     {
       "binding": "DB",
       "database_name": "cms",
-      // TODO: reemplazar con el id real de `npx wrangler d1 create cms` antes de desplegar.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "62a486a0-309f-46bb-b20a-4d0d277ad76c",
       "migrations_dir": "migrations"
     }
   ],
   // Magic links (#2) vía Cloudflare Email Service. El dominio de EMAIL_FROM debe estar
   // habilitado para envío en el dashboard (Email > Email Sending) antes de desplegar.
-  "send_email": [{ "name": "EMAIL" }],
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["cms@fernandomelgar.dev"] }],
   // Medios (#5): imágenes subidas desde el editor, servidas públicamente en /media/<key>.
-  // En local wrangler/vite lo simula; en producción crear antes `npx wrangler r2 bucket create cms-media`.
+  // En local wrangler/vite lo simula en .wrangler/.
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "cms-media" }],
+  "routes": [{ "pattern": "cms.fernandomelgar.dev", "custom_domain": true }],
   "vars": {
-    "APP_ENV": "development",
-    // TODO: remitente real en un dominio verificado de la cuenta.
-    "EMAIL_FROM": "cms@example.com"
+    // En local .dev.vars lo sobreescribe con "development" (imprime el magic link en consola).
+    "APP_ENV": "production",
+    "EMAIL_FROM": "cms@fernandomelgar.dev"
   }
   // Secretos: SESSION_SECRET (firma de la cookie), GITHUB_APP_ID y GITHUB_APP_PRIVATE_KEY (#3).
   // Local en .dev.vars, remoto con `wrangler secret put`.
