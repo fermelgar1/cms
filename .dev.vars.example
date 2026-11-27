@@ -1,1 +1,5 @@
 SESSION_SECRET=dev-only-cambia-esto-por-32+-bytes-aleatorios
+# GitHub App (#3): id numérico de la app y su clave privada (.pem descargado de GitHub, PKCS#1 o PKCS#8).
+# La clave va en una sola línea con los saltos escapados como \n.
+GITHUB_APP_ID=123456
+GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMIIE...clave-de-mentira...\n-----END RSA PRIVATE KEY-----\n"

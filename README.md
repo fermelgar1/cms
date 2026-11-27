@@ -31,6 +31,7 @@ Un solo Worker sirve la **Admin UI** (SPA estática, React + Vite + Tailwind) y 
 | Tipos compartidos | `src/shared/types.ts` | Reflejan el esquema de D1 |
 | Base de datos | D1 `cms`, `migrations/` | `users`, `sites`, `memberships`, `login_tokens`, `sessions` |
 | Auth | `src/worker/auth.ts` | Magic link por Cloudflare Email Service (binding `EMAIL`) |
+| Contenido | `src/worker/sites.ts`, `github.ts` | Lee/commitea vía GitHub App (installation tokens) |
 | Medios | R2 (#5) | — |
 
 ### Modelo de datos (D1)
@@ -92,12 +93,31 @@ En local el link se imprime en la consola y miniflare guarda el email en `.wrang
 npx wrangler d1 execute cms --local --command "INSERT INTO users (id, email) VALUES (lower(hex(randomblob(16))), 'tu@correo.com')"
 ```
 
+### Contenido (GitHub App)
+
+El Worker se autentica como GitHub App (JWT RS256 → installation token limitado al repo y a `contents`). `sites.installation_id` se resuelve solo la primera vez (`GET /repos/{repo}/installation`).
+
+| Ruta | Qué hace |
+| --- | --- |
+| `GET /api/sites/:id/config` | `cms.config.json` del repo + rol del usuario |
+| `GET /api/sites/:id/content?path=…` | `{ path, sha, content }` |
+| `PUT /api/sites/:id/content` | `{ path, content, sha, message? }` → commit en la rama del sitio |
+
+- Requiere sesión y membresía en el sitio. Solo se leen las rutas del contrato (contenido y `schema`) y solo se escriben las de contenido (`{locale}` expandido con `locales`).
+- Autor del commit = editor (nombre/email); committer = la app.
+- Conflictos: el `PUT` manda el `sha` leído; si la rama cambió responde `409 { error: "conflict", current }` con la versión actual.
+- Errores: `app_not_installed` (409), `path_not_allowed` (403), `file_not_found` (404), `github_not_configured` (500), `github_error` (502).
+
+Local: crear una GitHub App de prueba (permisos *Contents: read & write*, *Metadata: read*), instalarla en el repo y poner `GITHUB_APP_ID` y `GITHUB_APP_PRIVATE_KEY` en `.dev.vars` (ver `.dev.vars.example`).
+
 ### Primer despliegue
 
 ```sh
 npx wrangler d1 create cms          # copiar el database_id a wrangler.jsonc
 npm run db:migrate:remote
 npx wrangler secret put SESSION_SECRET   # p. ej. `openssl rand -base64 32`
+npx wrangler secret put GITHUB_APP_ID
+npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.private-key.pem
 # Habilitar el dominio de EMAIL_FROM en Email > Email Sending y poner el remitente real en wrangler.jsonc
 npm run deploy
 ```
