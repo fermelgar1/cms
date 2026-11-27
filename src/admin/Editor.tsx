@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import {
   MEDIA_MAX_BYTES,
   MEDIA_TYPES,
-  type CmsCollection,
+  type CmsSingleton,
   type ConflictResponse,
   type ContentFile,
   type MediaItem,
@@ -11,6 +11,7 @@ import {
   type SiteConfigResponse,
 } from "../shared/types";
 import { api, ApiError, errorMessage, get, uploadMedia } from "./api";
+import { FolderCollection } from "./Folder";
 import {
   countErrors,
   defaultValue,
@@ -28,8 +29,9 @@ import {
 // Editor generado desde el esquema del sitio: cada colección se edita con un formulario derivado de su
 // content/schema.json. Las colecciones i18n muestran todos los idiomas lado a lado; la estructura
 // (añadir/quitar/mover elementos de listas) se aplica a todos a la vez para mantenerlos alineados.
+// Las colecciones folder (#12) viven en Folder.tsx y reutilizan el formulario y la revisión de aquí.
 
-interface Doc {
+export interface Doc {
   path: string;
   locale: string | null;
   sha: string | null; // null = el archivo aún no existe en la rama
@@ -99,7 +101,17 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
           </select>
         )}
       </header>
-      {collection ? (
+      {collection?.type === "folder" ? (
+        <FolderCollection
+          key={collection.name}
+          siteId={siteId}
+          repo={data.site.repo}
+          locales={data.config.locales}
+          defaultLocale={data.config.defaultLocale}
+          collection={collection}
+          onDirty={setDirty}
+        />
+      ) : collection ? (
         <CollectionEditor
           key={collection.name}
           siteId={siteId}
@@ -115,7 +127,7 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
   );
 }
 
-function Message({ text, muted }: { text: string; muted?: boolean }) {
+export function Message({ text, muted }: { text: string; muted?: boolean }) {
   return (
     <p className={`p-8 font-sans ${muted ? "text-sm text-gray-500" : ""}`} role={muted ? "status" : "alert"}>
       {text}{" "}
@@ -130,9 +142,9 @@ function Message({ text, muted }: { text: string; muted?: boolean }) {
 
 // ---------- Colección ----------
 
-const contentUrl = (siteId: string) => `/api/sites/${encodeURIComponent(siteId)}/content`;
+export const contentUrl = (siteId: string) => `/api/sites/${encodeURIComponent(siteId)}/content`;
 
-function filesOf(collection: CmsCollection, locales: string[]): { path: string; locale: string | null }[] {
+function filesOf(collection: CmsSingleton, locales: string[]): { path: string; locale: string | null }[] {
   if (collection.i18n && collection.path.includes("{locale}"))
     return locales.map((l) => ({ path: collection.path.replace("{locale}", l), locale: l }));
   return [{ path: collection.path, locale: null }];
@@ -143,7 +155,7 @@ interface Section {
   label: string;
 }
 
-function sectionsOf(schema: FieldSchema, collection: CmsCollection): Section[] {
+function sectionsOf(schema: FieldSchema, collection: CmsSingleton): Section[] {
   if (schema.type !== "object" || !schema.properties) return [{ path: [], label: collection.label }];
   const props = schema.properties;
   const grouped = (collection.groups ?? []).filter((g) => props[g.field]);
@@ -164,7 +176,7 @@ function CollectionEditor({
   siteId: string;
   repo: string;
   locales: string[];
-  collection: CmsCollection;
+  collection: CmsSingleton;
   onDirty: (dirty: boolean) => void;
 }) {
   const [schema, setSchema] = useState<FieldSchema | null>(null);
@@ -296,7 +308,7 @@ function CollectionEditor({
 
 // ---------- Formulario ----------
 
-interface FormCtx {
+export interface FormCtx {
   siteId: string;
   root: FieldSchema;
   docs: Doc[];
@@ -305,9 +317,9 @@ interface FormCtx {
   setArrays: (path: Path, fn: (arr: unknown[]) => unknown[]) => void;
 }
 
-const FormContext = createContext<FormCtx>(null!);
+export const FormContext = createContext<FormCtx>(null!);
 
-function Field({ schema, path, top, optional }: { schema: FieldSchema; path: Path; top?: boolean; optional?: boolean }) {
+export function Field({ schema, path, top, optional }: { schema: FieldSchema; path: Path; top?: boolean; optional?: boolean }) {
   if (schema.type === "object") return <ObjectField schema={schema} path={path} top={top} />;
   if (schema.type === "array") return <ArrayField schema={schema} path={path} />;
   return (
@@ -432,7 +444,7 @@ function summary(schema: FieldSchema, value: unknown): string {
   return "";
 }
 
-function IconButton({
+export function IconButton({
   label,
   onClick,
   disabled,
@@ -458,7 +470,7 @@ function IconButton({
 }
 
 /** Un campo escalar: etiqueta y una columna por idioma. */
-function LeafRow({
+export function LeafRow({
   schema,
   path,
   optional,
@@ -505,7 +517,7 @@ function LeafRow({
   );
 }
 
-const inputCls = (invalid: boolean) =>
+export const inputCls = (invalid: boolean) =>
   `w-full rounded border px-2 py-1.5 text-sm ${invalid ? "border-red-400" : "border-gray-300"}`;
 
 function LeafInput({ schema, path, doc, optional }: { schema: FieldSchema; path: Path; doc: number; optional?: boolean }) {
@@ -572,6 +584,8 @@ function LeafInput({ schema, path, doc, optional }: { schema: FieldSchema; path:
 
   const text = typeof value === "string" ? value : "";
   const onText = (v: string) => set(v === "" && optional ? undefined : v);
+  if (schema.widget === "date" || schema.format === "date")
+    return <input type="date" value={text} onChange={(e) => onText(e.target.value)} className={inputCls(invalid)} {...a11y} />;
   if (schema.widget === "image")
     return <ImageInput value={text} onChange={onText} invalid={invalid} a11y={a11y} />;
   if (schema.widget === "textarea")
@@ -737,7 +751,7 @@ function MediaPicker({ siteId, onPick, onClose }: { siteId: string; onPick: (url
 
 const show = (v: unknown) => (v == null ? "—" : typeof v === "string" ? v : JSON.stringify(v));
 
-function Review({
+export function Review({
   siteId,
   repo,
   schema,

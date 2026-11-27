@@ -59,7 +59,7 @@ export interface HealthResponse {
 // ---------- #3 Contenido vía GitHub App ----------
 
 /** Contrato `cms.config.json` del repo del sitio (solo lo que usa el CMS). */
-export interface CmsCollection {
+export interface CmsSingleton {
   name: string;
   label: string;
   type: "singleton";
@@ -68,6 +68,21 @@ export interface CmsCollection {
   i18n?: boolean;
   groups?: { field: string; label: string }[];
 }
+
+/** #12: un archivo por entrada en `path/{slug}.{extension}`; el mismo slug en cada idioma es la misma entrada. */
+export interface CmsFolder {
+  name: string;
+  label: string;
+  type: "folder";
+  path: string; // carpeta, puede llevar {locale}
+  extension: "md";
+  format: "frontmatter";
+  schema?: string; // esquema del frontmatter
+  slug: "{slug}";
+  i18n?: boolean;
+}
+
+export type CmsCollection = CmsSingleton | CmsFolder;
 
 export interface CmsConfig {
   version: 1;
@@ -142,4 +157,38 @@ export interface MediaItem {
 export interface MediaListResponse {
   items: MediaItem[];
   cursor: string | null;
+}
+
+// ---------- #12 Colecciones tipo folder ----------
+
+export const SLUG_PATTERN = "^[a-z0-9-]+$";
+
+/** Contenido de un `.md` en GET/PUT /content: frontmatter YAML + cuerpo Markdown. */
+export interface MarkdownContent {
+  data: Record<string, unknown>;
+  body: string;
+}
+
+export interface FolderEntryFile {
+  path: string;
+  sha: string;
+  data: Record<string, unknown> | null; // null = frontmatter ilegible
+}
+
+/** Una entrada: sus archivos por idioma (clave "" si la colección no es i18n). */
+export interface FolderEntry {
+  slug: string;
+  files: Record<string, FolderEntryFile>;
+}
+
+/** GET /api/sites/:id/collections/:name */
+export interface CollectionEntriesResponse {
+  entries: FolderEntry[];
+}
+
+/** DELETE /api/sites/:id/content — un commit por archivo; 409 `conflict` si el sha no coincide. */
+export interface DeleteContentRequest {
+  path: string;
+  sha: string;
+  message?: string;
 }

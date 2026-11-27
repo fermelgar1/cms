@@ -1,13 +1,15 @@
 // Subconjunto de JSON Schema que emite `z.toJSONSchema` en los sitios (content/schema.json), más las
-// anotaciones del CMS: `title`, `description` y `widget` ("input" | "textarea" | "image";
-// "image" guarda la URL pública de una imagen subida a R2, ver #5).
+// anotaciones del CMS: `title`, `description` y `widget` ("input" | "textarea" | "image" | "date";
+// "image" guarda la URL pública de una imagen subida a R2, ver #5; "date" guarda AAAA-MM-DD, ver #12).
 // Aquí viven la validación en cliente, los valores por defecto y el diff de la vista previa.
 
 export interface FieldSchema {
   type?: "object" | "array" | "string" | "number" | "integer" | "boolean";
   title?: string;
   description?: string;
-  widget?: "input" | "textarea" | "image";
+  widget?: "input" | "textarea" | "image" | "date";
+  format?: string;
+  default?: unknown;
   properties?: Record<string, FieldSchema>;
   required?: string[];
   items?: FieldSchema;
@@ -59,10 +61,11 @@ export function setIn(value: unknown, path: Path, next: unknown): unknown {
 export function defaultValue(schema: FieldSchema): unknown {
   switch (schema.type) {
     case "object": {
+      // Obligatorios y los que declaran `default`, en el orden del esquema.
       const out: Obj = {};
-      for (const k of schema.required ?? []) {
-        const s = schema.properties?.[k];
-        if (s) out[k] = defaultValue(s);
+      for (const [k, s] of Object.entries(schema.properties ?? {})) {
+        if (s.default !== undefined) out[k] = structuredClone(s.default);
+        else if (schema.required?.includes(k)) out[k] = defaultValue(s);
       }
       return out;
     }
@@ -123,7 +126,8 @@ export function validate(schema: FieldSchema, value: unknown, path: Path = [], o
       else if (schema.maxLength !== undefined && value.length > schema.maxLength)
         err(`Máximo ${schema.maxLength} caracteres`);
       else if (schema.enum && !schema.enum.includes(value)) err("Valor no permitido");
-      else if (schema.pattern && !new RegExp(schema.pattern, "u").test(value)) err(patternHint(schema.pattern));
+      else if (schema.pattern && !new RegExp(schema.pattern, "u").test(value))
+        err(schema.format === "date" ? "Fecha no válida (AAAA-MM-DD)" : patternHint(schema.pattern));
       return out;
     }
     default:
@@ -142,6 +146,15 @@ export function countErrors(errors: Errors, path: Path): number {
   let n = 0;
   for (const k of errors.keys()) if (k === prefix || k.startsWith(`${prefix}.`) || prefix === "") n++;
   return n;
+}
+
+/** Copia de un objeto con sus claves en el orden del esquema (las desconocidas al final). */
+export function orderKeys(schema: FieldSchema, value: unknown): unknown {
+  if (!isObj(value) || !schema.properties) return value;
+  const out: Obj = {};
+  for (const k of Object.keys(schema.properties)) if (value[k] !== undefined) out[k] = value[k];
+  for (const k of Object.keys(value)) if (!(k in out)) out[k] = value[k];
+  return out;
 }
 
 // ---------- Diff para la vista previa ----------

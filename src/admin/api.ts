@@ -51,6 +51,10 @@ const ERRORS: Record<string, string> = {
   file_too_large: "La imagen supera el máximo de 5 MB.",
   empty_file: "El archivo está vacío.",
   github_error: "GitHub respondió con un error. Inténtalo de nuevo.",
+  invalid_frontmatter: "El frontmatter (YAML) de un archivo del repositorio no es válido.",
+  collection_not_found: "Esa colección no está declarada en cms.config.json.",
+  not_a_folder: "Esa colección no es de tipo folder.",
+  invalid_content: "El contenido enviado no tiene el formato esperado.",
 };
 
 export const errorMessage = (e: unknown) =>

@@ -15,8 +15,10 @@
   },
   "dependencies": {
     "hono": "^4.13.23",
+    "marked": "^18.3.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.70.2",
