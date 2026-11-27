@@ -10,6 +10,7 @@ import type {
   SaveContentResponse,
   Site,
   SiteConfigResponse,
+  SitesResponse,
 } from "../shared/types";
 import { requireAuth, type AuthEnv } from "./auth";
 import { findInstallation, GitHubError, readFile, writeFile, type RepoRef } from "./github";
@@ -67,6 +68,16 @@ function allowedPaths(config: CmsConfig): { writable: Set<string>; readable: Set
 const toContentFile = (path: string, sha: string, text: string): ContentFile => ({ path, sha, content: JSON.parse(text) });
 
 export const sites = new Hono<SitesEnv>();
+
+sites.get("/", requireAuth, async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT s.id, s.name, s.repo, s.branch, m.role
+     FROM sites s JOIN memberships m ON m.site_id = s.id WHERE m.user_id = ? ORDER BY s.name`,
+  )
+    .bind(c.var.user.id)
+    .all<SitesResponse["sites"][number]>();
+  return c.json<SitesResponse>({ sites: results });
+});
 
 sites.use("/:siteId/*", requireAuth, loadSite);
 
