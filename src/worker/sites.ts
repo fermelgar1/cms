@@ -8,12 +8,11 @@ import {
   type CollectionEntriesResponse,
   type ConflictResponse,
   type ContentFile,
-  type DeleteContentRequest,
   type FolderEntry,
   type MarkdownContent,
+  type PublishRequest,
+  type PublishResponse,
   type Role,
-  type SaveContentRequest,
-  type SaveContentResponse,
   type Site,
   type SiteConfigResponse,
   type SitesResponse,
@@ -21,7 +20,16 @@ import {
 import { requireAuth, type AuthEnv } from "./auth";
 import { listMedia, uploadMedia } from "./media";
 import { isMarkdownContent, parseMarkdown, serializeMarkdown } from "./frontmatter";
-import { deleteFile, findInstallation, GitHubError, listFolders, readFile, writeFile, type RepoRef } from "./github";
+import {
+  branchState,
+  commitFiles,
+  findInstallation,
+  GitHubError,
+  listFolders,
+  readFile,
+  type FileChange,
+  type RepoRef,
+} from "./github";
 
 // Contenido de un sitio leído/commiteado en su repo vía la GitHub App. Solo se tocan los archivos
 // que declara su cms.config.json; el editor debe ser miembro del sitio (owner o editor).
@@ -30,6 +38,8 @@ type SiteRow = Pick<Site, "id" | "name" | "repo" | "branch" | "config_path" | "i
 type SitesEnv = { Bindings: AuthEnv["Bindings"]; Variables: AuthEnv["Variables"] & { site: SiteRow; ref: RepoRef } };
 
 const MAX_MESSAGE = 200;
+const MAX_CHANGES = 100;
+const BRANCH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 
 /** Carga el sitio si el usuario es miembro y resuelve (y guarda) la instalación de la app. */
 const loadSite = createMiddleware<SitesEnv>(async (c, next) => {
@@ -132,62 +142,74 @@ sites.get("/:siteId/content", async (c) => {
   return c.json(decode(target.kind, path, file.sha, file.text));
 });
 
-sites.put("/:siteId/content", async (c) => {
-  const { site, ref, user } = c.var;
-  const body = await c.req.json<Partial<SaveContentRequest>>().catch(() => ({}) as Partial<SaveContentRequest>);
-  const { path, content, sha } = body;
-  if (typeof path !== "string" || content === undefined || (sha !== null && typeof sha !== "string"))
-    return c.json({ error: "invalid_request" }, 400);
-  if (content === null || typeof content !== "object") return c.json({ error: "invalid_content" }, 400);
+// #19: todos los cambios pendientes del editor en un solo commit (un solo deploy). `publish` va a la rama del
+// sitio; `preview` aplica lo mismo sobre la punta de esa rama y sobrescribe la rama de preview.
+const commitChanges = (target: "publish" | "preview") =>
+  createMiddleware<SitesEnv>(async (c) => {
+    const { site, ref, user } = c.var;
+    const body = await c.req.json<Partial<PublishRequest>>().catch(() => ({}) as Partial<PublishRequest>);
+    const changes = body.changes;
+    if (!Array.isArray(changes) || changes.length === 0 || changes.length > MAX_CHANGES)
+      return c.json({ error: "invalid_request" }, 400);
+    if (new Set(changes.map((x) => x?.path)).size !== changes.length) return c.json({ error: "invalid_request" }, 400);
 
-  const config = await readConfig(c.env, ref, site.config_path);
-  const target = resolvePath(config, path);
-  if (!target || target.kind === "schema") return c.json({ error: "path_not_allowed" }, 403);
-  if (target.kind === "markdown" && !isMarkdownContent(content)) return c.json({ error: "invalid_content" }, 400);
+    const config = await readConfig(c.env, ref, site.config_path);
+    let branch = site.branch;
+    if (target === "preview") {
+      if (!config.preview) return c.json({ error: "preview_not_configured" }, 400);
+      branch = config.preview.branch ?? "cms-preview";
+      if (branch === site.branch || !BRANCH_RE.test(branch)) return c.json({ error: "invalid_config" }, 422);
+    }
 
-  const custom = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE) : "";
-  const message = custom || `cms: ${sha ? "actualizar" : "crear"} ${path}`;
-  // Mismo formato que los archivos del repo: JSON con 2 espacios y salto de línea final; .md con frontmatter.
-  const text =
-    target.kind === "markdown" ? serializeMarkdown(content as MarkdownContent) : `${JSON.stringify(content, null, 2)}\n`;
+    const files: (FileChange & { kind: Target["kind"]; sha: string | null })[] = [];
+    for (const ch of changes) {
+      const { path, content, sha } = ch ?? {};
+      if (typeof path !== "string" || (sha !== null && typeof sha !== "string")) return c.json({ error: "invalid_request" }, 400);
+      const t = resolvePath(config, path);
+      if (!t || t.kind === "schema") return c.json({ error: "path_not_allowed" }, 403);
+      if (content === null) {
+        // Solo se borran entradas de colecciones folder (los singletons no).
+        if (t.kind !== "markdown" || sha === null) return c.json({ error: "path_not_allowed" }, 403);
+        files.push({ path, text: null, kind: t.kind, sha });
+        continue;
+      }
+      if (typeof content !== "object" || (t.kind === "markdown" && !isMarkdownContent(content)))
+        return c.json({ error: "invalid_content" }, 400);
+      // Mismo formato que los archivos del repo: JSON con 2 espacios y salto de línea final; .md con frontmatter.
+      const text =
+        t.kind === "markdown" ? serializeMarkdown(content as MarkdownContent) : `${JSON.stringify(content, null, 2)}\n`;
+      files.push({ path, text, kind: t.kind, sha });
+    }
 
-  try {
-    const saved = await writeFile(c.env, ref, path, text, sha, message, authorOf(user));
-    return c.json<SaveContentResponse>({ path, ...saved });
-  } catch (err) {
-    if (!(err instanceof GitHubError) || err.code !== "conflict") throw err;
-    return c.json<ConflictResponse>({ error: "conflict", current: await currentFile(c.env, ref, target, path) }, 409);
-  }
-});
+    // Conflictos: el blob actual de cada archivo en la rama del sitio debe ser el que se editó.
+    const state = await branchState(c.env, ref, files.map((f) => f.path));
+    const conflicts: ConflictResponse["conflicts"] = [];
+    state.files.forEach((cur, i) => {
+      const f = files[i]!;
+      if ((cur?.sha ?? null) === f.sha) return;
+      if (cur && cur.text === null) throw new GitHubError(413, "file_too_large");
+      conflicts.push({ path: f.path, current: cur ? decode(f.kind, f.path, cur.sha, cur.text!) : null });
+    });
+    if (conflicts.length) return c.json<ConflictResponse>({ error: "conflict", conflicts }, 409);
 
-/** Versión actual en la rama tras un conflicto (null si ya no existe). */
-function currentFile(env: Env, ref: RepoRef, target: Target, path: string): Promise<ContentFile | null> {
-  return readFile(env, ref, path).then(
-    (f) => decode(target.kind, path, f.sha, f.text),
-    (e) => (e instanceof GitHubError && e.code === "file_not_found" ? null : Promise.reject(e)),
-  );
-}
+    const custom = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE) : "";
+    const verb = (f: FileChange & { sha: string | null }) => (f.text === null ? "borrar" : f.sha ? "actualizar" : "crear");
+    const auto = files.length === 1 ? `${verb(files[0]!)} ${files[0]!.path}` : `actualizar ${files.length} archivos`;
+    const message = custom || `cms${target === "preview" ? " (preview)" : ""}: ${auto}`;
 
-// Solo se borran entradas de colecciones folder (los singletons no).
-sites.delete("/:siteId/content", async (c) => {
-  const { site, ref, user } = c.var;
-  const body = await c.req.json<Partial<DeleteContentRequest>>().catch(() => ({}) as Partial<DeleteContentRequest>);
-  const { path, sha } = body;
-  if (typeof path !== "string" || typeof sha !== "string") return c.json({ error: "invalid_request" }, 400);
+    const commit = await commitFiles(c.env, { ...ref, branch }, {
+      parent: state.head,
+      baseTree: state.tree,
+      files: files.map(({ path, text }) => ({ path, text })),
+      message,
+      author: authorOf(user),
+      force: target === "preview",
+    });
+    return c.json<PublishResponse>({ commit, branch, url: target === "preview" ? (config.preview?.url ?? null) : null });
+  });
 
-  const config = await readConfig(c.env, ref, site.config_path);
-  const target = resolvePath(config, path);
-  if (target?.kind !== "markdown") return c.json({ error: "path_not_allowed" }, 403);
-
-  const custom = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE) : "";
-  try {
-    const { commit } = await deleteFile(c.env, ref, path, sha, custom || `cms: borrar ${path}`, authorOf(user));
-    return c.json({ path, commit });
-  } catch (err) {
-    if (!(err instanceof GitHubError) || err.code !== "conflict") throw err;
-    return c.json<ConflictResponse>({ error: "conflict", current: await currentFile(c.env, ref, target, path) }, 409);
-  }
-});
+sites.post("/:siteId/publish", commitChanges("publish"));
+sites.post("/:siteId/preview", commitChanges("preview"));
 
 /** Entradas de una colección folder con su frontmatter (una sola consulta GraphQL para todos los idiomas). */
 sites.get("/:siteId/collections/:name", async (c) => {

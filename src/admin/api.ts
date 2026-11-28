@@ -56,6 +56,10 @@ const ERRORS: Record<string, string> = {
   collection_not_found: "Esa colección no está declarada en cms.config.json.",
   not_a_folder: "Esa colección no es de tipo folder.",
   invalid_content: "El contenido enviado no tiene el formato esperado.",
+  branch_moved: "La rama cambió mientras publicabas. Inténtalo de nuevo.",
+  branch_not_found: "La rama del sitio no existe en el repositorio.",
+  preview_not_configured: "El sitio no declara `preview` en cms.config.json.",
+  invalid_request: "La petición no es válida.",
 };
 
 export const errorMessage = (e: unknown) =>

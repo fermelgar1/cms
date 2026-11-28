@@ -91,6 +91,8 @@ export interface CmsConfig {
   locales: string[];
   defaultLocale: string;
   collections: CmsCollection[];
+  /** #19: "Crear preview" commitea los cambios pendientes en `branch` (por defecto `cms-preview`). */
+  preview?: { branch?: string; url?: string };
 }
 
 export interface SiteConfigResponse {
@@ -98,30 +100,38 @@ export interface SiteConfigResponse {
   config: CmsConfig;
 }
 
-/** GET /api/sites/:id/content?path=… — `sha` se devuelve tal cual en el PUT para detectar conflictos. */
+/** GET /api/sites/:id/content?path=… — `sha` se devuelve tal cual al publicar para detectar conflictos. */
 export interface ContentFile {
   path: string;
   sha: string;
   content: unknown;
 }
 
-export interface SaveContentRequest {
+// ---------- #19 Publicar en lote ----------
+
+/** Un archivo pendiente: `content` null = borrarlo; `sha` es el blob sobre el que se editó (null = archivo nuevo). */
+export interface PublishChange {
   path: string;
   content: unknown;
-  sha: string | null; // null = archivo nuevo
+  sha: string | null;
+}
+
+/** POST /api/sites/:id/publish y /preview — todos los cambios en un solo commit. */
+export interface PublishRequest {
+  changes: PublishChange[];
   message?: string;
 }
 
-export interface SaveContentResponse {
-  path: string;
-  sha: string;
+export interface PublishResponse {
   commit: string;
+  branch: string;
+  url: string | null; // URL de la preview (cms.config.json → preview.url)
 }
 
-/** 409 del PUT: el archivo cambió desde que se leyó; `current` es la versión de la rama (null si se borró). */
+/** 409: archivos que cambiaron en la rama desde que se editaron; `current` null = ya no existe. */
 export interface ConflictResponse {
   error: "conflict";
-  current: ContentFile | null;
+  conflicts: { path: string; current: ContentFile | null }[];
 }
 
 // ---------- #4 Editor ----------
@@ -189,11 +199,4 @@ export interface FolderEntry {
 /** GET /api/sites/:id/collections/:name */
 export interface CollectionEntriesResponse {
   entries: FolderEntry[];
-}
-
-/** DELETE /api/sites/:id/content — un commit por archivo; 409 `conflict` si el sha no coincide. */
-export interface DeleteContentRequest {
-  path: string;
-  sha: string;
-  message?: string;
 }
