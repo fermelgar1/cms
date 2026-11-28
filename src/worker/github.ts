@@ -142,13 +142,6 @@ function decodeBase64Utf8(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-function encodeBase64Utf8(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
 export async function readFile(env: AppEnv, ref: RepoRef, path: string): Promise<RepoFile> {
   const token = await installationToken(env, ref.installationId, ref.repo);
   const res = await gh(`/repos/${ref.repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref.branch)}`, token);
@@ -166,56 +159,57 @@ export interface CommitAuthor {
   email: string;
 }
 
-/**
- * Crea o actualiza un archivo con un commit. `sha` es el blob que el editor leyó (null = archivo nuevo);
- * si la rama ya tiene otro, GitHub responde 409 y lanzamos `conflict`.
- * El autor del commit es el editor; el committer es la app.
- */
-export async function writeFile(
-  env: AppEnv,
-  ref: RepoRef,
-  path: string,
-  text: string,
-  sha: string | null,
-  message: string,
-  author: CommitAuthor,
-): Promise<{ sha: string; commit: string }> {
-  const token = await installationToken(env, ref.installationId, ref.repo);
-  const res = await gh(`/repos/${ref.repo}/contents/${encodePath(path)}`, token, {
-    method: "PUT",
-    body: JSON.stringify({
-      message,
-      content: encodeBase64Utf8(text),
-      branch: ref.branch,
-      author,
-      ...(sha ? { sha } : {}),
-    }),
-  });
-  // 409: sha desactualizado. 422 sin sha: el archivo ya existe (alguien lo creó antes).
-  if (res.status === 409 || (res.status === 422 && !sha)) throw new GitHubError(409, "conflict");
-  if (!res.ok) await fail(res, `write ${ref.repo}:${path}`);
-  const data = await res.json<{ content: { sha: string }; commit: { sha: string } }>();
-  return { sha: data.content.sha, commit: data.commit.sha };
+// ---------- Git Data API: varios archivos en un solo commit (#19) ----------
+
+/** `text` null = borrar el archivo. */
+export interface FileChange {
+  path: string;
+  text: string | null;
 }
 
-/** Borra un archivo con un commit; `sha` es el blob leído (409 `conflict` si la rama tiene otro). */
-export async function deleteFile(
+/**
+ * Crea un commit con `files` sobre `parent`/`baseTree` y mueve `branch` a él. El autor es el editor y el
+ * committer la app. Sin `force`, si la rama ya no apunta a `parent` GitHub responde 422 → `branch_moved`.
+ * Con `force` (rama de preview) se sobrescribe la rama, o se crea si no existe.
+ */
+export async function commitFiles(
   env: AppEnv,
   ref: RepoRef,
-  path: string,
-  sha: string,
-  message: string,
-  author: CommitAuthor,
-): Promise<{ commit: string }> {
+  opts: { parent: string; baseTree: string; files: FileChange[]; message: string; author: CommitAuthor; force: boolean },
+): Promise<string> {
   const token = await installationToken(env, ref.installationId, ref.repo);
-  const res = await gh(`/repos/${ref.repo}/contents/${encodePath(path)}`, token, {
-    method: "DELETE",
-    body: JSON.stringify({ message, sha, branch: ref.branch, author }),
+  const git = `/repos/${ref.repo}/git`;
+  const post = async <T,>(path: string, body: unknown): Promise<T> => {
+    const res = await gh(`${git}${path}`, token, { method: "POST", body: JSON.stringify(body) });
+    if (!res.ok) await fail(res, `${path} ${ref.repo}`);
+    return res.json<T>();
+  };
+
+  const tree = await post<{ sha: string }>("/trees", {
+    base_tree: opts.baseTree,
+    tree: opts.files.map((f) =>
+      f.text === null
+        ? { path: f.path, mode: "100644", type: "blob", sha: null }
+        : { path: f.path, mode: "100644", type: "blob", content: f.text },
+    ),
   });
-  if (res.status === 404) throw new GitHubError(404, "file_not_found");
-  if (res.status === 409 || res.status === 422) throw new GitHubError(409, "conflict");
-  if (!res.ok) await fail(res, `delete ${ref.repo}:${path}`);
-  return { commit: (await res.json<{ commit: { sha: string } }>()).commit.sha };
+  const commit = await post<{ sha: string }>("/commits", {
+    message: opts.message,
+    tree: tree.sha,
+    parents: [opts.parent],
+    author: opts.author,
+  });
+
+  const res = await gh(`${git}/refs/heads/${encodePath(ref.branch)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify({ sha: commit.sha, force: opts.force }),
+  });
+  if (res.status === 422 && opts.force) {
+    await post("/refs", { ref: `refs/heads/${ref.branch}`, sha: commit.sha });
+  } else if (res.status === 422) {
+    throw new GitHubError(409, "branch_moved");
+  } else if (!res.ok) await fail(res, `ref ${ref.repo}:${ref.branch}`);
+  return commit.sha;
 }
 
 // ---------- GraphQL: carpetas con el texto de sus archivos en una sola petición ----------
@@ -224,6 +218,55 @@ export interface TreeFile {
   name: string;
   sha: string;
   text: string | null; // null si es binario o demasiado grande
+}
+
+async function graphql<T>(token: string, ref: RepoRef, query: string, variables: Record<string, string>): Promise<T> {
+  const res = await gh("/graphql", token, { method: "POST", body: JSON.stringify({ query, variables }) });
+  if (!res.ok) await fail(res, `graphql ${ref.repo}`);
+  const json = await res.json<{ data?: { repository: T | null }; errors?: unknown[] }>();
+  if (json.errors?.length || !json.data?.repository) {
+    console.error(`[github] graphql ${ref.repo}: ${JSON.stringify(json.errors ?? json).slice(0, 500)}`);
+    throw new GitHubError(502, "github_error");
+  }
+  return json.data.repository;
+}
+
+export interface BranchState {
+  head: string; // commit
+  tree: string;
+  files: ({ sha: string; text: string | null } | null)[]; // null = no existe; text null = binario o > 1 MB
+}
+
+/** Punta de la rama y el blob de cada ruta en ella, en una sola consulta. */
+export async function branchState(env: AppEnv, ref: RepoRef, paths: string[]): Promise<BranchState> {
+  const token = await installationToken(env, ref.installationId, ref.repo);
+  const [owner, name] = ref.repo.split("/");
+  const vars = paths.map((_, i) => `, $e${i}: String!`).join("");
+  const fields = paths
+    .map((_, i) => `f${i}: object(expression: $e${i}) { ... on Blob { oid text isTruncated } }`)
+    .join("\n");
+  const query = `query($owner: String!, $name: String!, $qn: String!${vars}) { repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $qn) { target { oid ... on Commit { tree { oid } } } }
+    ${fields} } }`;
+  const variables: Record<string, string> = { owner: owner!, name: name!, qn: `refs/heads/${ref.branch}` };
+  paths.forEach((p, i) => (variables[`e${i}`] = `${ref.branch}:${p}`));
+
+  type Blob = { oid: string; text: string | null; isTruncated: boolean } | null;
+  const repo = await graphql<{ ref: { target: { oid: string; tree?: { oid: string } } } | null } & Record<string, Blob>>(
+    token,
+    ref,
+    query,
+    variables,
+  );
+  if (!repo.ref?.target.tree) throw new GitHubError(404, "branch_not_found");
+  return {
+    head: repo.ref.target.oid,
+    tree: repo.ref.target.tree.oid,
+    files: paths.map((_, i) => {
+      const b = repo[`f${i}`] as Blob;
+      return b?.oid ? { sha: b.oid, text: b.isTruncated ? null : b.text } : null;
+    }),
+  };
 }
 
 /** Archivos (no subcarpetas) de cada carpeta, en el mismo orden; null si la carpeta no existe. */
@@ -242,18 +285,8 @@ export async function listFolders(env: AppEnv, ref: RepoRef, dirs: string[]): Pr
   const variables: Record<string, string> = { owner: owner!, name: name! };
   dirs.forEach((d, i) => (variables[`e${i}`] = `${ref.branch}:${d}`));
 
-  const res = await gh("/graphql", token, { method: "POST", body: JSON.stringify({ query, variables }) });
-  if (!res.ok) await fail(res, `graphql ${ref.repo}`);
   type Entry = { name: string; type: string; oid: string; object: { text: string | null; isTruncated: boolean } | null };
-  const json = await res.json<{
-    data?: { repository: Record<string, { entries?: Entry[] } | null> | null };
-    errors?: unknown[];
-  }>();
-  if (json.errors?.length || !json.data?.repository) {
-    console.error(`[github] graphql ${ref.repo}: ${JSON.stringify(json.errors ?? json).slice(0, 500)}`);
-    throw new GitHubError(502, "github_error");
-  }
-  const repo = json.data.repository;
+  const repo = await graphql<Record<string, { entries?: Entry[] } | null>>(token, ref, query, variables);
   return dirs.map((_, i) => {
     const tree = repo[`d${i}`];
     if (!tree?.entries) return null;

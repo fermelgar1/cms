@@ -3,22 +3,20 @@ import {
   MEDIA_MAX_BYTES,
   MEDIA_TYPES,
   type CmsSingleton,
-  type ConflictResponse,
   type ContentFile,
   type MediaItem,
   type MediaListResponse,
-  type SaveContentResponse,
   type SiteConfigResponse,
 } from "../shared/types";
-import { api, ApiError, errorMessage, get, uploadMedia } from "./api";
+import { ApiError, errorMessage, get, uploadMedia } from "./api";
 import { FolderCollection } from "./Folder";
+import { readPending, savePending, usePending, type Pending } from "./pending";
+import { PublishPanel } from "./Publish";
 import {
   countErrors,
   defaultValue,
-  diff,
   getIn,
   pathKey,
-  pathLabel,
   setIn,
   validate,
   type Errors,
@@ -29,14 +27,39 @@ import {
 // Editor generado desde el esquema del sitio: cada colección se edita con un formulario derivado de su
 // content/schema.json. Las colecciones i18n muestran todos los idiomas lado a lado; la estructura
 // (añadir/quitar/mover elementos de listas) se aplica a todos a la vez para mantenerlos alineados.
-// Las colecciones folder (#12) viven en Folder.tsx y reutilizan el formulario y la revisión de aquí.
+// Las colecciones folder (#12) viven en Folder.tsx y reutilizan el formulario de aquí.
+// "Guardar" deja los cambios en local (pending.ts); "Publicar" los commitea todos juntos (#19).
 
 export interface Doc {
   path: string;
   locale: string | null;
   sha: string | null; // null = el archivo aún no existe en la rama
-  original: unknown;
+  original: unknown; // versión de la rama
+  saved: unknown; // versión guardada en local (= original si no hay pendiente)
   draft: unknown;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+export const isUnsaved = (d: Doc) => !same(d.saved, d.draft);
+export const isChanged = (d: Doc) => !same(d.original, d.draft);
+
+/** Doc a partir de un cambio pendiente (solo los que no son borrados). */
+export const docFromPending = (p: Pending): Doc => ({
+  path: p.path,
+  locale: p.locale,
+  sha: p.sha,
+  original: p.original,
+  saved: p.draft,
+  draft: p.draft,
+});
+
+/** Guarda en local los docs con cambios sin guardar y devuelve los docs actualizados. */
+export function saveDocs(siteId: string, collection: string, docs: Doc[]): Doc[] {
+  savePending(
+    siteId,
+    docs.filter(isUnsaved).map(({ path, locale, sha, original, draft }) => ({ path, locale, collection, sha, original, draft })),
+  );
+  return docs.map((d) => (isUnsaved(d) ? { ...d, saved: d.draft } : d));
 }
 
 type Loaded = SiteConfigResponse;
@@ -46,6 +69,10 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
   const [error, setError] = useState<string | null>(null);
   const [colName, setColName] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [version, setVersion] = useState(0); // remonta los editores tras publicar o descartar
+  const pending = usePending(siteId);
+  const pendingCount = Object.keys(pending).length;
 
   useEffect(() => {
     get<Loaded>(`/api/sites/${encodeURIComponent(siteId)}/config`)
@@ -86,26 +113,44 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
         <span className="text-xs text-gray-500">
           {data.site.repo} · rama <code>{data.site.branch}</code>
         </span>
-        {data.config.collections.length > 1 && (
-          <select
-            aria-label="Colección"
-            value={colName ?? ""}
-            onChange={(e) => leave(() => (setDirty(false), setColName(e.target.value)))}
-            className="ml-auto rounded border border-gray-300 px-2 py-1 text-sm"
+        <div className="ml-auto flex items-center gap-3">
+          {data.config.collections.length > 1 && (
+            <select
+              aria-label="Colección"
+              value={colName ?? ""}
+              onChange={(e) => leave(() => (setDirty(false), setColName(e.target.value)))}
+              className="rounded border border-gray-300 px-2 py-1 text-sm"
+            >
+              {data.config.collections.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            onClick={() => setPublishing(true)}
+            disabled={pendingCount === 0 || dirty}
+            title={dirty ? "Guarda primero los cambios" : pendingCount === 0 ? "No hay cambios guardados" : undefined}
+            className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40"
           >
-            {data.config.collections.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-        )}
+            Publicar{pendingCount > 0 && ` (${pendingCount})`}
+          </button>
+        </div>
       </header>
+      {publishing && (
+        <PublishPanel
+          siteId={siteId}
+          site={data.site}
+          config={data.config}
+          pending={pending}
+          onClose={() => (setPublishing(false), setVersion((v) => v + 1))}
+        />
+      )}
       {collection?.type === "folder" ? (
         <FolderCollection
-          key={collection.name}
+          key={`${collection.name}:${version}`}
           siteId={siteId}
-          repo={data.site.repo}
           locales={data.config.locales}
           defaultLocale={data.config.defaultLocale}
           collection={collection}
@@ -113,9 +158,8 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
         />
       ) : collection ? (
         <CollectionEditor
-          key={collection.name}
+          key={`${collection.name}:${version}`}
           siteId={siteId}
-          repo={data.site.repo}
           locales={data.config.locales}
           collection={collection}
           onDirty={setDirty}
@@ -168,13 +212,11 @@ function sectionsOf(schema: FieldSchema, collection: CmsSingleton): Section[] {
 
 function CollectionEditor({
   siteId,
-  repo,
   locales,
   collection,
   onDirty,
 }: {
   siteId: string;
-  repo: string;
   locales: string[];
   collection: CmsSingleton;
   onDirty: (dirty: boolean) => void;
@@ -183,22 +225,24 @@ function CollectionEditor({
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState(0);
-  const [reviewing, setReviewing] = useState(false);
 
   useEffect(() => {
     if (!collection.schema) return setError("La colección no declara un esquema (campo `schema` en cms.config.json).");
     const url = contentUrl(siteId);
+    const pending = readPending(siteId);
     (async () => {
       const s = (await get<ContentFile>(`${url}?path=${encodeURIComponent(collection.schema!)}`)).content as FieldSchema;
       const loaded = await Promise.all(
         filesOf(collection, locales).map(async ({ path, locale }): Promise<Doc> => {
+          const p = pending[path];
+          if (p && p.draft !== null) return docFromPending(p);
           try {
             const f = await get<ContentFile>(`${url}?path=${encodeURIComponent(path)}`);
-            return { path, locale, sha: f.sha, original: f.content, draft: f.content };
+            return { path, locale, sha: f.sha, original: f.content, saved: f.content, draft: f.content };
           } catch (e) {
-            // Idioma nuevo: se crea al guardar a partir de un documento vacío.
+            // Idioma nuevo: se crea al publicar a partir de un documento vacío.
             if (e instanceof ApiError && e.data.error === "file_not_found")
-              return { path, locale, sha: null, original: null, draft: defaultValue(s) };
+              return { path, locale, sha: null, original: null, saved: null, draft: defaultValue(s) };
             throw e;
           }
         }),
@@ -209,11 +253,9 @@ function CollectionEditor({
   }, [siteId, collection, locales]);
 
   const errors = useMemo(() => (schema && docs ? docs.map((d) => validate(schema, d.draft)) : []), [schema, docs]);
-  const dirtyDocs = useMemo(
-    () => (docs ?? []).filter((d) => JSON.stringify(d.original) !== JSON.stringify(d.draft)),
-    [docs],
-  );
-  useEffect(() => onDirty(dirtyDocs.length > 0), [dirtyDocs.length, onDirty]);
+  const unsaved = (docs ?? []).filter(isUnsaved).length;
+  const changedDocs = (docs ?? []).filter(isChanged);
+  useEffect(() => onDirty(unsaved > 0), [unsaved, onDirty]);
 
   if (error) return <Message text={error} />;
   if (!schema || !docs) return <Message text="Cargando contenido…" muted />;
@@ -239,7 +281,7 @@ function CollectionEditor({
   };
   const schemaAt = current.path.reduce<FieldSchema | undefined>((s, k) => s?.properties?.[k as string], schema);
   const isDirtyAt = (path: Path) =>
-    dirtyDocs.some((d) => JSON.stringify(getIn(d.original, path)) !== JSON.stringify(getIn(d.draft, path)));
+    changedDocs.some((d) => !same(getIn(d.original, path), getIn(d.draft, path)));
 
   return (
     <div className="flex flex-1">
@@ -274,14 +316,11 @@ function CollectionEditor({
         <div className="mb-6 flex items-center gap-4">
           <h2 className="text-xl font-semibold">{current.label}</h2>
           <div className="ml-auto flex items-center gap-3 text-sm">
-            {totalErrors > 0 && <span className="text-red-700">{totalErrors} errores</span>}
-            <button
-              onClick={() => setReviewing(true)}
-              disabled={dirtyDocs.length === 0}
-              className="rounded bg-gray-900 px-3 py-1.5 text-white disabled:opacity-40"
-            >
-              Revisar y guardar
-            </button>
+            <SaveButton
+              unsaved={unsaved}
+              errors={totalErrors}
+              onSave={() => setDocs((ds) => saveDocs(siteId, collection.name, ds!))}
+            />
           </div>
         </div>
         {schemaAt?.description && <p className="-mt-4 mb-6 text-sm text-gray-500">{schemaAt.description}</p>}
@@ -289,20 +328,24 @@ function CollectionEditor({
           {schemaAt && <Field schema={schemaAt} path={current.path} top />}
         </FormContext.Provider>
       </main>
-
-      {reviewing && (
-        <Review
-          siteId={siteId}
-          repo={repo}
-          schema={schema}
-          docs={docs}
-          dirtyDocs={dirtyDocs}
-          totalErrors={totalErrors}
-          onDocs={setDocs}
-          onClose={() => setReviewing(false)}
-        />
-      )}
     </div>
+  );
+}
+
+/** Guarda en local; los cambios se publican después desde "Publicar". */
+export function SaveButton({ unsaved, errors, onSave }: { unsaved: number; errors: number; onSave: () => void }) {
+  return (
+    <>
+      {errors > 0 && <span className="text-red-700">{errors} errores</span>}
+      <button
+        onClick={onSave}
+        disabled={unsaved === 0 || errors > 0}
+        title={errors > 0 ? "Corrige los errores para guardar" : "Guarda en este navegador; luego publica todo junto"}
+        className="rounded bg-gray-900 px-3 py-1.5 text-white disabled:opacity-40"
+      >
+        {unsaved > 0 ? "Guardar" : "Guardado"}
+      </button>
+    </>
   );
 }
 
@@ -753,208 +796,6 @@ function MediaPicker({ siteId, onPick, onClose }: { siteId: string; onPick: (url
             </button>
           )}
         </div>
-      </div>
-    </div>
-  );
-}
-
-// ---------- Vista previa y guardado ----------
-
-const show = (v: unknown) => (v == null ? "—" : typeof v === "string" ? v : JSON.stringify(v));
-
-export function Review({
-  siteId,
-  repo,
-  schema,
-  docs,
-  dirtyDocs,
-  totalErrors,
-  onDocs,
-  onClose,
-}: {
-  siteId: string;
-  repo: string;
-  schema: FieldSchema;
-  docs: Doc[];
-  dirtyDocs: Doc[];
-  totalErrors: number;
-  onDocs: (fn: (docs: Doc[] | null) => Doc[] | null) => void;
-  onClose: () => void;
-}) {
-  const [message, setMessage] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<{ path: string; current: ContentFile | null } | null>(null);
-  const [commits, setCommits] = useState<SaveContentResponse[]>([]);
-
-  const patch = (path: string, fn: (d: Doc) => Doc) => onDocs((ds) => ds!.map((d) => (d.path === path ? fn(d) : d)));
-
-  async function save() {
-    setSaving(true);
-    setError(null);
-    setConflict(null);
-    // Un commit por archivo, en orden; si uno falla, los anteriores ya quedaron guardados.
-    for (const d of dirtyDocs) {
-      try {
-        const saved = await api<SaveContentResponse>("PUT", contentUrl(siteId), {
-          path: d.path,
-          content: d.draft,
-          sha: d.sha,
-          message: message.trim() || undefined,
-        });
-        patch(d.path, (x) => ({ ...x, sha: saved.sha, original: d.draft }));
-        setCommits((c) => [...c, saved]);
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 409 && e.data.error === "conflict")
-          setConflict({ path: d.path, current: (e.data as unknown as ConflictResponse).current });
-        else setError(errorMessage(e));
-        break;
-      }
-    }
-    setSaving(false);
-  }
-
-  /** Aplica mis cambios (hoja a hoja) sobre la versión que hay ahora en la rama. */
-  function rebase() {
-    if (!conflict) return;
-    const { path, current } = conflict;
-    patch(path, (d) => {
-      const base = current?.content ?? null;
-      const mine = diff(d.original, d.draft).reduce<unknown>((acc, c) => setIn(acc, c.path, c.after), base);
-      return { ...d, sha: current?.sha ?? null, original: base, draft: mine };
-    });
-    setConflict(null);
-  }
-
-  function discard() {
-    if (!conflict) return;
-    const { path, current } = conflict;
-    patch(path, (d) => ({
-      ...d,
-      sha: current?.sha ?? null,
-      original: current?.content ?? null,
-      draft: current?.content ?? defaultValue(schema),
-    }));
-    setConflict(null);
-  }
-
-  const done = dirtyDocs.length === 0 && commits.length > 0;
-  const label = (d: Pick<Doc, "locale" | "path">) => (d.locale ? `${d.locale.toUpperCase()} · ${d.path}` : d.path);
-
-  return (
-    <div className="fixed inset-0 z-10 flex justify-end bg-black/30" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="review-title"
-        className="flex h-full w-full max-w-2xl flex-col bg-white shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center border-b border-gray-200 px-6 py-4">
-          <h2 id="review-title" className="text-lg font-semibold">
-            {done ? "Cambios guardados" : "Revisar cambios"}
-          </h2>
-          <button onClick={onClose} className="ml-auto text-sm text-gray-500 hover:text-gray-900">
-            Cerrar
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-6 py-4">
-          {commits.length > 0 && (
-            <ul className="mb-4 rounded bg-green-50 p-3 text-sm text-green-800" role="status">
-              {commits.map((c) => (
-                <li key={c.commit}>
-                  {c.path} →{" "}
-                  <a
-                    href={`https://github.com/${repo}/commit/${c.commit}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-mono underline"
-                  >
-                    {c.commit.slice(0, 7)}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {conflict && (
-            <div className="mb-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">
-              <p>
-                <strong>{conflict.path}</strong> cambió en GitHub desde que lo abriste (alguien más guardó).
-              </p>
-              <div className="mt-2 flex gap-2">
-                <button onClick={rebase} className="rounded bg-gray-900 px-3 py-1 text-white">
-                  Aplicar mis cambios sobre la versión actual
-                </button>
-                <button onClick={discard} className="rounded border border-gray-300 px-3 py-1">
-                  Descartar mis cambios
-                </button>
-              </div>
-              <p className="mt-2 text-xs text-gray-600">Después de elegir, revisa el resultado y vuelve a guardar.</p>
-            </div>
-          )}
-
-          {dirtyDocs.map((d) => {
-            const changes = diff(d.original, d.draft);
-            return (
-              <section key={d.path} className="mb-6">
-                <h3 className="mb-2 text-sm font-semibold">
-                  {label(d)} {d.sha === null && <span className="text-xs font-normal text-gray-500">(archivo nuevo)</span>}
-                </h3>
-                <ul className="flex flex-col gap-2">
-                  {changes.map((c) => (
-                    <li key={pathKey(c.path)} className="rounded border border-gray-200 p-2 text-sm">
-                      <p className="mb-1 text-xs text-gray-500">{pathLabel(schema, c.path)}</p>
-                      {c.before !== undefined && (
-                        <p className="whitespace-pre-wrap text-red-700 line-through decoration-red-300">{show(c.before)}</p>
-                      )}
-                      {c.after !== undefined && <p className="whitespace-pre-wrap text-green-800">{show(c.after)}</p>}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            );
-          })}
-          {dirtyDocs.length === 0 && !done && <p className="text-sm text-gray-500">No hay cambios.</p>}
-          {docs.length > 1 && dirtyDocs.length > 0 && dirtyDocs.length < docs.length && (
-            <p className="text-xs text-gray-500">
-              Sin cambios en: {docs.filter((d) => !dirtyDocs.includes(d)).map(label).join(", ")}.
-            </p>
-          )}
-        </div>
-
-        {dirtyDocs.length > 0 && (
-          <div className="flex flex-col gap-2 border-t border-gray-200 px-6 py-4">
-            <label htmlFor="commit-msg" className="text-sm text-gray-700">
-              Descripción del cambio (opcional)
-            </label>
-            <input
-              id="commit-msg"
-              value={message}
-              maxLength={200}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="cms: actualizar …"
-              className="rounded border border-gray-300 px-2 py-1.5 text-sm"
-            />
-            {error && (
-              <p className="text-sm text-red-600" role="alert">
-                {error}
-              </p>
-            )}
-            <button
-              onClick={save}
-              disabled={saving || totalErrors > 0 || conflict !== null}
-              className="rounded bg-gray-900 px-3 py-2 text-white disabled:opacity-40"
-            >
-              {totalErrors > 0
-                ? `Corrige ${totalErrors} ${totalErrors === 1 ? "error" : "errores"} para guardar`
-                : saving
-                  ? "Guardando…"
-                  : `Guardar en ${dirtyDocs.length === 1 ? "1 commit" : `${dirtyDocs.length} commits`}`}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

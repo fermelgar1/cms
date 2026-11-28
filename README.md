@@ -8,7 +8,7 @@ Edita los archivos de contenido de cada sitio según su contrato `cms.config.jso
 
 ```mermaid
 flowchart LR
-    E["Editor<br/>(Admin UI)"] -->|"guardar"| W["API<br/>(Worker cms)"]
+    E["Editor<br/>(Admin UI)"] -->|"publicar"| W["API<br/>(Worker cms)"]
     W -->|"auth + rol<br/>(D1)"| W
     W -->|"commit JSON<br/>vía GitHub App"| G[("Repo del sitio<br/>content/*.json")]
     G -->|"push dispara"| A["GitHub Actions<br/>npm run build"]
@@ -17,8 +17,10 @@ flowchart LR
 ```
 
 ```
-editar en el admin → commit vía GitHub App → Actions build → Cloudflare publica
+editar en el admin → guardar (local) → publicar: un commit vía GitHub App → Actions build → Cloudflare publica
 ```
+
+"Guardar" deja los cambios en el navegador (localStorage por sitio) y "Publicar" los manda todos en **un solo commit** (Git Data API), así varios cambios generan un solo deploy. Si `cms.config.json` declara `"preview": { "branch": "cms-preview", "url": "https://…" }`, "Crear preview" commitea los mismos cambios sobre la rama del sitio en esa rama (sobrescribiéndola) sin publicarlos; para que Cloudflare la construya hay que activar los builds de ramas no productivas del Worker del sitio.
 
 ## Arquitectura
 

@@ -8,13 +8,28 @@ import {
   type FolderEntry,
   type MarkdownContent,
 } from "../shared/types";
-import { api, ApiError, errorMessage, get } from "./api";
-import { contentUrl, Field, FormContext, inputCls, LeafRow, Message, Review, type Doc, type FormCtx } from "./Editor";
+import { errorMessage, get } from "./api";
+import {
+  contentUrl,
+  docFromPending,
+  Field,
+  FormContext,
+  inputCls,
+  isUnsaved,
+  LeafRow,
+  Message,
+  saveDocs,
+  SaveButton,
+  type Doc,
+  type FormCtx,
+} from "./Editor";
+import { dropPending, readPending, savePending, usePending, type PendingMap } from "./pending";
 import { defaultValue, getIn, orderKeys, setIn, validate, type FieldSchema } from "./schema";
 
 // Colecciones folder (#12): un `.md` por entrada y idioma. Lista de entradas → editor de una entrada con el
 // frontmatter (formulario del esquema) y el cuerpo Markdown, idiomas lado a lado como en los singletons.
 // El slug es el nombre del archivo y es el mismo en todos los idiomas; no se renombra una vez guardado.
+// Las entradas creadas, editadas o borradas sin publicar (#19) salen de pending.ts y se marcan en la lista.
 
 const slugRe = new RegExp(SLUG_PATTERN);
 
@@ -31,7 +46,7 @@ const dirsOf = (col: CmsFolder, locales: string[]): Dir[] =>
 const fileKey = (locale: string | null) => locale ?? "";
 
 /** Esquema del documento completo `{ data, body }` para reutilizar validación, diff y revisión. */
-const entrySchemaOf = (fm: FieldSchema): FieldSchema => ({
+export const entrySchemaOf = (fm: FieldSchema): FieldSchema => ({
   type: "object",
   properties: { data: fm, body: { type: "string", title: "Contenido", widget: "textarea" } },
   required: ["data", "body"],
@@ -55,16 +70,31 @@ const titleOf = (data: Record<string, unknown> | null | undefined) =>
 
 // ---------- Lista ----------
 
+/** Entradas de la rama con los cambios pendientes de esta colección encima (incluidas las nuevas). */
+function withPending(entries: FolderEntry[], pending: PendingMap, collection: string, dirs: Dir[]) {
+  const bySlug = new Map(entries.map((e) => [e.slug, { entry: e, pending: 0, deleted: 0, data: {} as Record<string, unknown> }]));
+  for (const p of Object.values(pending)) {
+    if (p.collection !== collection) continue;
+    const dir = dirs.find((d) => d.locale === p.locale && p.path.startsWith(`${d.path}/`));
+    if (!dir) continue;
+    const slug = p.path.slice(dir.path.length + 1, -".md".length);
+    const row = bySlug.get(slug) ?? { entry: { slug, files: {} }, pending: 0, deleted: 0, data: {} };
+    row.pending++;
+    if (p.draft === null) row.deleted++;
+    else row.data[fileKey(p.locale)] = (p.draft as MarkdownContent).data;
+    bySlug.set(slug, row);
+  }
+  return [...bySlug.values()];
+}
+
 export function FolderCollection({
   siteId,
-  repo,
   locales,
   defaultLocale,
   collection,
   onDirty,
 }: {
   siteId: string;
-  repo: string;
   locales: string[];
   defaultLocale: string;
   collection: CmsFolder;
@@ -76,6 +106,7 @@ export function FolderCollection({
   const [open, setOpen] = useState<{ entry: FolderEntry | null } | null>(null);
   const [query, setQuery] = useState("");
   const dirs = useMemo(() => dirsOf(collection, locales), [collection, locales]);
+  const pending = usePending(siteId);
 
   const loadEntries = () =>
     get<CollectionEntriesResponse>(
@@ -93,28 +124,30 @@ export function FolderCollection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteId, collection]);
 
-  const mainFile = (e: FolderEntry) =>
-    e.files[fileKey(dirs.find((d) => d.locale === defaultLocale)?.locale ?? dirs[0]!.locale)] ??
-    Object.values(e.files)[0];
-
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (entries ?? [])
-      .map((e) => {
-        const data = mainFile(e)?.data;
+    const mainKey = fileKey(dirs.find((d) => d.locale === defaultLocale)?.locale ?? dirs[0]!.locale);
+    return withPending(entries ?? [], pending, collection.name, dirs)
+      .map(({ entry: e, pending: n, deleted, data: pdata }) => {
+        // Frontmatter por idioma: el pendiente si lo hay, si no el de la rama.
+        const datas: Record<string, Record<string, unknown> | null> = {};
+        for (const [k, f] of Object.entries(e.files)) datas[k] = f.data;
+        Object.assign(datas, pdata);
+        const data = datas[mainKey] ?? Object.values(datas)[0];
         return {
           entry: e,
           title: titleOf(data) ?? e.slug,
           date: typeof data?.date === "string" ? data.date : "",
-          draft: Object.values(e.files).some((f) => f.data?.draft === true),
-          missing: dirs.filter((d) => d.locale && !e.files[fileKey(d.locale)]).map((d) => d.locale!),
-          invalid: Object.values(e.files).some((f) => f.data === null),
+          draft: Object.values(datas).some((d) => d?.draft === true),
+          missing: dirs.filter((d) => d.locale && !(fileKey(d.locale) in datas)).map((d) => d.locale!),
+          invalid: Object.values(datas).some((d) => d === null),
+          pending: n > 0,
+          deleted: n > 0 && deleted === n,
         };
       })
       .filter((r) => !q || r.title.toLowerCase().includes(q) || r.entry.slug.includes(q))
       .sort((a, b) => b.date.localeCompare(a.date) || a.entry.slug.localeCompare(b.entry.slug));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, query, dirs, defaultLocale]);
+  }, [entries, pending, collection.name, query, dirs, defaultLocale]);
 
   if (error) return <Message text={error} />;
   if (!schema || !entries) return <Message text="Cargando entradas…" muted />;
@@ -124,12 +157,12 @@ export function FolderCollection({
       <EntryEditor
         key={open.entry?.slug ?? "nueva"}
         siteId={siteId}
-        repo={repo}
+        collection={collection.name}
         dirs={dirs}
         defaultLocale={defaultLocale}
         fmSchema={schema}
         entry={open.entry}
-        existingSlugs={entries.map((e) => e.slug)}
+        existingSlugs={rows.map((r) => r.entry.slug)}
         onDirty={onDirty}
         onBack={() => {
           setOpen(null);
@@ -163,7 +196,9 @@ export function FolderCollection({
             <li key={r.entry.slug}>
               <button
                 onClick={() => setOpen({ entry: r.entry })}
-                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-50"
+                disabled={r.deleted}
+                title={r.deleted ? "Se borrará al publicar. Para deshacerlo, descártalo en Publicar." : undefined}
+                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-50 disabled:opacity-60 disabled:hover:bg-transparent"
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{r.title}</span>
@@ -178,6 +213,11 @@ export function FolderCollection({
                     Falta {l.toUpperCase()}
                   </Badge>
                 ))}
+                {r.deleted ? (
+                  <Badge tone="red">Se borrará al publicar</Badge>
+                ) : (
+                  r.pending && <Badge tone="blue">Sin publicar</Badge>
+                )}
                 <Badge tone={r.draft ? "gray" : "green"}>{r.draft ? "Borrador" : "Publicado"}</Badge>
               </button>
             </li>
@@ -193,6 +233,7 @@ const TONES = {
   amber: "bg-amber-100 text-amber-800",
   gray: "bg-gray-100 text-gray-700",
   green: "bg-green-100 text-green-800",
+  blue: "bg-blue-100 text-blue-800",
 };
 
 function Badge({ tone, children }: { tone: keyof typeof TONES; children: string | string[] }) {
@@ -203,7 +244,7 @@ function Badge({ tone, children }: { tone: keyof typeof TONES; children: string 
 
 function EntryEditor({
   siteId,
-  repo,
+  collection,
   dirs,
   defaultLocale,
   fmSchema,
@@ -213,7 +254,7 @@ function EntryEditor({
   onBack,
 }: {
   siteId: string;
-  repo: string;
+  collection: string;
   dirs: Dir[];
   defaultLocale: string;
   fmSchema: FieldSchema;
@@ -228,8 +269,6 @@ function EntryEditor({
   const [slugTouched, setSlugTouched] = useState(entry !== null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
   const normalize = (v: unknown): MarkdownContent => {
     const c = v as MarkdownContent;
@@ -241,28 +280,30 @@ function EntryEditor({
     for (const [k, s] of Object.entries(fmSchema.properties ?? {}))
       if ((s.widget === "date" || s.format === "date") && data[k] === "") data[k] = today();
     const dir = dirs.find((d) => d.locale === locale)!;
-    return { path: `${dir.path}/${slug}.md`, locale, sha: null, original: null, draft: { data, body: "" } };
+    return { path: `${dir.path}/${slug}.md`, locale, sha: null, original: null, saved: null, draft: { data, body: "" } };
   };
 
   useEffect(() => {
     if (!entry) return setDocs(dirs.map((d) => blank(d.locale)));
+    const pending = readPending(siteId);
     Promise.all(
-      dirs
-        .filter((d) => entry.files[fileKey(d.locale)])
-        .map(async (d): Promise<Doc> => {
-          const { path } = entry.files[fileKey(d.locale)]!;
-          const f = await get<ContentFile>(`${contentUrl(siteId)}?path=${encodeURIComponent(path)}`);
-          const content = normalize(f.content);
-          return { path, locale: d.locale, sha: f.sha, original: content, draft: content };
-        }),
+      dirs.map(async (d): Promise<Doc | null> => {
+        const path = `${d.path}/${entry.slug}.md`;
+        const p = pending[path];
+        if (p) return p.draft === null ? null : docFromPending(p);
+        if (!entry.files[fileKey(d.locale)]) return null;
+        const f = await get<ContentFile>(`${contentUrl(siteId)}?path=${encodeURIComponent(path)}`);
+        const content = normalize(f.content);
+        return { path, locale: d.locale, sha: f.sha, original: content, saved: content, draft: content };
+      }),
     )
-      .then(setDocs)
+      .then((ds) => setDocs(ds.filter((d) => d !== null)))
       .catch((e) => setError(errorMessage(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry, siteId]);
 
   // Slug desde el título del idioma principal hasta que se edite a mano o se guarde.
-  const locked = entry !== null || (docs ?? []).some((d) => d.sha !== null);
+  const locked = entry !== null || (docs ?? []).some((d) => d.sha !== null || d.saved !== null);
   const mainDoc = docs?.find((d) => d.locale === defaultLocale) ?? docs?.[0];
   const mainTitle = titleOf((mainDoc?.draft as MarkdownContent | undefined)?.data);
   useEffect(() => {
@@ -273,7 +314,7 @@ function EntryEditor({
   useEffect(() => {
     setDocs((ds) =>
       ds?.map((d) => {
-        if (d.sha !== null) return d;
+        if (d.sha !== null || d.saved !== null) return d;
         const path = `${dirs.find((x) => x.locale === d.locale)!.path}/${slug}.md`;
         return d.path === path ? d : { ...d, path };
       }) ?? null,
@@ -281,11 +322,8 @@ function EntryEditor({
   }, [slug, dirs, docs?.length]);
 
   const errors = useMemo(() => (docs ?? []).map((d) => validate(schema, d.draft)), [schema, docs]);
-  const dirtyDocs = useMemo(
-    () => (docs ?? []).filter((d) => JSON.stringify(d.original) !== JSON.stringify(d.draft)),
-    [docs],
-  );
-  useEffect(() => onDirty(dirtyDocs.length > 0), [dirtyDocs.length, onDirty]);
+  const unsaved = (docs ?? []).filter(isUnsaved).length;
+  useEffect(() => onDirty(unsaved > 0), [unsaved, onDirty]);
   useEffect(() => () => onDirty(false), [onDirty]);
 
   if (error) return <Message text={error} />;
@@ -302,7 +340,7 @@ function EntryEditor({
           : null;
   const totalErrors = errors.reduce((n, e) => n + e.size, 0) + (slugError ? 1 : 0);
   const absent = dirs.filter((d) => !docs.some((x) => x.locale === d.locale));
-  const saved = docs.filter((d) => d.sha !== null);
+  const stored = docs.filter((d) => d.sha !== null || d.saved !== null); // en la rama o guardada en local
 
   const update = (fn: (d: Doc) => unknown, only?: number) =>
     setDocs((ds) => ds!.map((d, j) => (only === undefined || j === only ? { ...d, draft: normalize(fn(d)) } : d)));
@@ -320,7 +358,7 @@ function EntryEditor({
   };
 
   const back = () => {
-    if (dirtyDocs.length === 0 || confirm("Tienes cambios sin guardar. ¿Salir y descartarlos?")) onBack();
+    if (unsaved === 0 || confirm("Tienes cambios sin guardar. ¿Salir y descartarlos?")) onBack();
   };
 
   const addLocale = (locale: string | null) =>
@@ -328,25 +366,23 @@ function EntryEditor({
       const next = [...ds!, blank(locale)];
       return dirs.flatMap((d) => next.filter((x) => x.locale === d.locale));
     });
-  const dropLocale = (locale: string | null) => setDocs((ds) => ds!.filter((d) => d.locale !== locale));
+  // Un idioma aún no publicado se quita también de los pendientes.
+  const dropLocale = (doc: Doc) => {
+    if (doc.saved !== null) dropPending(siteId, [doc.path]);
+    setDocs((ds) => ds!.filter((d) => d.locale !== doc.locale));
+  };
 
-  async function remove() {
+  /** Borrar = pendiente de publicar: los archivos de la rama se borran al publicar; los nuevos se descartan. */
+  function remove() {
     const title = mainTitle ?? slug;
-    const langs = saved.map((d) => d.locale?.toUpperCase()).filter(Boolean).join(", ");
-    if (!confirm(`¿Borrar «${title}»${langs ? ` (${langs})` : ""}? Se hará un commit por idioma.`)) return;
-    setDeleting(true);
-    setError(null);
-    for (const d of saved) {
-      try {
-        await api("DELETE", contentUrl(siteId), { path: d.path, sha: d.sha });
-      } catch (e) {
-        if (e instanceof ApiError && e.data.error === "file_not_found") continue;
-        setDeleting(false);
-        if (e instanceof ApiError && e.data.error === "conflict")
-          return alert(`${d.path} cambió en GitHub desde que lo abriste. Vuelve a la lista y ábrelo de nuevo.`);
-        return alert(errorMessage(e));
-      }
-    }
+    const langs = stored.map((d) => d.locale?.toUpperCase()).filter(Boolean).join(", ");
+    if (!confirm(`¿Borrar «${title}»${langs ? ` (${langs})` : ""}? Se borrará al publicar.`)) return;
+    const inRepo = stored.filter((d) => d.sha !== null);
+    dropPending(siteId, stored.filter((d) => d.sha === null).map((d) => d.path));
+    savePending(
+      siteId,
+      inRepo.map((d) => ({ path: d.path, locale: d.locale, collection, sha: d.sha, original: d.original, draft: null })),
+    );
     onBack();
   }
 
@@ -358,23 +394,19 @@ function EntryEditor({
         </button>
         <h2 className="min-w-0 truncate text-xl font-semibold">{entry ? (mainTitle ?? entry.slug) : "Nueva entrada"}</h2>
         <div className="ml-auto flex items-center gap-3 text-sm">
-          {totalErrors > 0 && <span className="text-red-700">{totalErrors} errores</span>}
-          {saved.length > 0 && (
+          {stored.length > 0 && (
             <button
               onClick={remove}
-              disabled={deleting}
-              className="rounded border border-red-300 px-3 py-1.5 text-red-700 hover:bg-red-50 disabled:opacity-40"
+              className="rounded border border-red-300 px-3 py-1.5 text-red-700 hover:bg-red-50"
             >
-              {deleting ? "Borrando…" : "Borrar entrada"}
+              Borrar entrada
             </button>
           )}
-          <button
-            onClick={() => setReviewing(true)}
-            disabled={dirtyDocs.length === 0}
-            className="rounded bg-gray-900 px-3 py-1.5 text-white disabled:opacity-40"
-          >
-            Revisar y guardar
-          </button>
+          <SaveButton
+            unsaved={unsaved}
+            errors={totalErrors}
+            onSave={() => setDocs((ds) => saveDocs(siteId, collection, ds!))}
+          />
         </div>
       </div>
 
@@ -410,7 +442,7 @@ function EntryEditor({
                 .map((d) => (
                   <button
                     key={d.path}
-                    onClick={() => dropLocale(d.locale)}
+                    onClick={() => dropLocale(d)}
                     className="rounded border border-gray-300 px-2 py-1 text-gray-600 hover:bg-gray-50"
                   >
                     Sin {d.locale!.toUpperCase()}
@@ -458,19 +490,6 @@ function EntryEditor({
           </LeafRow>
         </div>
       </FormContext.Provider>
-
-      {reviewing && (
-        <Review
-          siteId={siteId}
-          repo={repo}
-          schema={schema}
-          docs={docs}
-          dirtyDocs={dirtyDocs}
-          totalErrors={totalErrors}
-          onDocs={setDocs}
-          onClose={() => setReviewing(false)}
-        />
-      )}
     </main>
   );
 }
