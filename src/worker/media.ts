@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { MEDIA_MAX_BYTES, MEDIA_TYPES, type MediaItem, type MediaListResponse, type MediaType } from "../shared/types";
+import { MEDIA_MAX_BYTES, MEDIA_QUOTA_BYTES, MEDIA_TYPES, type MediaItem, type MediaListResponse, type MediaType } from "../shared/types";
 
 // Medios de los sitios en R2 (binding MEDIA). Se suben desde el editor por la API (requiere membresía,
 // ver sites.ts) y se sirven públicamente en /media/<key> para que el build del sitio los descargue y
@@ -57,13 +57,32 @@ export async function uploadMedia<E extends { Bindings: Env }>(c: Context<E>, si
 
   const key = `${siteId}/${hex(await crypto.subtle.digest("SHA-256", body))}.${MEDIA_TYPES[type]}`;
   const existing = await c.env.MEDIA.head(key);
-  const obj =
-    existing ??
-    (await c.env.MEDIA.put(key, body, {
+  if (existing) return c.json<MediaItem>(toItem(c, existing), 200);
+
+  // Cuota (#17): reservar los bytes con un UPDATE condicional (atómico en D1) antes de escribir en
+  // R2; si el put falla se devuelven. Dos subidas simultáneas del mismo archivo nuevo contarían doble
+  // (error del lado seguro).
+  const size = body.byteLength;
+  const reserved = await c.env.DB.prepare(
+    "UPDATE sites SET media_bytes = media_bytes + ?1 WHERE id = ?2 AND media_bytes + ?1 <= ?3",
+  )
+    .bind(size, siteId, MEDIA_QUOTA_BYTES)
+    .run();
+  if (reserved.meta.changes === 0) return c.json({ error: "quota_exceeded" }, 413);
+
+  let obj: R2Object;
+  try {
+    obj = await c.env.MEDIA.put(key, body, {
       httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" },
       customMetadata: { name: cleanName(c.req.query("name")), uploadedBy },
-    }));
-  return c.json<MediaItem>(toItem(c, obj), existing ? 200 : 201);
+    });
+  } catch (e) {
+    await c.env.DB.prepare("UPDATE sites SET media_bytes = MAX(0, media_bytes - ?1) WHERE id = ?2")
+      .bind(size, siteId)
+      .run();
+    throw e;
+  }
+  return c.json<MediaItem>(toItem(c, obj), 201);
 }
 
 /** GET /api/sites/:siteId/media?cursor=… */
@@ -75,7 +94,15 @@ export async function listMedia<E extends { Bindings: Env }>(c: Context<E>, site
     include: ["httpMetadata", "customMetadata"],
   });
   const items = res.objects.map((o) => toItem(c, o)).sort((a, b) => b.uploaded - a.uploaded);
-  return c.json<MediaListResponse>({ items, cursor: res.truncated ? res.cursor : null });
+  const usage = await c.env.DB.prepare("SELECT media_bytes FROM sites WHERE id = ?")
+    .bind(siteId)
+    .first<number>("media_bytes");
+  return c.json<MediaListResponse>({
+    items,
+    cursor: res.truncated ? res.cursor : null,
+    usedBytes: usage ?? 0,
+    quotaBytes: MEDIA_QUOTA_BYTES,
+  });
 }
 
 /** GET /media/<key> — público (el build del sitio lo descarga sin sesión). */

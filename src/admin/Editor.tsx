@@ -606,6 +606,8 @@ function LeafInput({ schema, path, doc, optional }: { schema: FieldSchema; path:
 // ---------- Imágenes (#5) ----------
 
 const ACCEPT = Object.keys(MEDIA_TYPES).join(",");
+const bytes = (n: number) =>
+  n < 1024 ** 3 ? kb(n) : `${(n / 1024 ** 3).toFixed(n % 1024 ** 3 === 0 ? 0 : 1)} GB`;
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** URL de la imagen + subir una nueva o elegir una ya subida del sitio. */
@@ -682,6 +684,7 @@ function ImageInput({
 function MediaPicker({ siteId, onPick, onClose }: { siteId: string; onPick: (url: string) => void; onClose: () => void }) {
   const [items, setItems] = useState<MediaItem[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -692,6 +695,7 @@ function MediaPicker({ siteId, onPick, onClose }: { siteId: string; onPick: (url
       const res = await get<MediaListResponse>(`/api/sites/${encodeURIComponent(siteId)}/media${q}`);
       setItems((prev) => (after ? [...prev, ...res.items] : res.items));
       setCursor(res.cursor);
+      setUsage({ used: res.usedBytes, quota: res.quotaBytes });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -714,6 +718,13 @@ function MediaPicker({ siteId, onPick, onClose }: { siteId: string; onPick: (url
       >
         <div className="flex items-center justify-between border-b border-gray-200 px-4 py-2">
           <h2 className="text-sm font-semibold">Imágenes del sitio</h2>
+          {usage && (
+            <span
+              className={`ml-auto mr-4 text-xs ${usage.used >= usage.quota * 0.9 ? "text-red-600" : "text-gray-500"}`}
+            >
+              {bytes(usage.used)} de {bytes(usage.quota)}
+            </span>
+          )}
           <button type="button" onClick={onClose} className="text-sm text-gray-500 hover:text-gray-800">
             Cerrar
           </button>
