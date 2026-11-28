@@ -18,6 +18,7 @@ export interface Site {
   branch: string;
   config_path: string;
   installation_id: number | null;
+  media_bytes: number; // #17: uso de R2 contado contra MEDIA_QUOTA_BYTES
   created_at: number;
 }
 
@@ -142,6 +143,8 @@ export const MEDIA_TYPES = {
 } as const;
 export type MediaType = keyof typeof MEDIA_TYPES;
 export const MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+/** Tope de medios por sitio (#17): mantiene el bucket dentro del free tier de R2 (10 GB). */
+export const MEDIA_QUOTA_BYTES = 1024 * 1024 * 1024;
 
 /** Imagen en R2 (key `<siteId>/<sha256>.<ext>`). `url` es lo que se guarda en el JSON del sitio. */
 export interface MediaItem {
@@ -157,6 +160,8 @@ export interface MediaItem {
 export interface MediaListResponse {
   items: MediaItem[];
   cursor: string | null;
+  usedBytes: number;
+  quotaBytes: number;
 }
 
 // ---------- #12 Colecciones tipo folder ----------
