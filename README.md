@@ -123,7 +123,7 @@ Local: crear una GitHub App de prueba (permisos *Contents: read & write*, *Metad
 | `GET /api/sites` | Sitios del usuario con su rol (selector de sitio en el editor) |
 | `POST /api/sites` | Solo admins. `{ repo, branch?, config_path?, name? }` → valida que la app esté instalada y que el contrato declare ese `site.repo`/`site.branch`; `id` = `site.id`. Quien lo registra queda como owner |
 | `GET /api/sites/:id/members` | Solo owners. Miembros con rol y `last_login_at` (null = invitación pendiente) |
-| `POST /api/sites/:id/members` | Solo owners. `{ email, role }` → crea el usuario si no existe, le da acceso y le envía un email de invitación (`emailed: false` si falló el envío) |
+| `POST /api/sites/:id/members` | Solo owners. `{ email, role }` → crea el usuario si no existe, le da acceso y le envía un email de invitación (`emailed: false` si falló el envío). Si ya era miembro y nunca entró, reenvía la invitación (200, sin cambiar el rol) |
 | `PATCH /api/sites/:id/members/:userId` · `DELETE …` | Solo owners. Cambiar rol / quitar acceso; siempre queda al menos un owner (`409 last_owner`) |
 
 - Errores: `forbidden` (403), `config_mismatch` (422), `site_exists`, `already_member`, `last_owner` (409), `member_not_found` (404).

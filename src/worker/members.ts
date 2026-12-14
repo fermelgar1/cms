@@ -53,13 +53,14 @@ members.post("/", async (c) => {
        ON CONFLICT (user_id, site_id) DO NOTHING RETURNING user_id`,
     ).bind(site.id, body.role, email),
   ]);
-  if (!inserted?.results.length) return c.json({ error: "already_member" }, 409);
-
   const member = await c.env.DB.prepare(`${MEMBER_SQL} AND u.email = ?`).bind(site.id, email).first<Member>();
   if (!member) return c.json({ error: "internal_error" }, 500);
+  // Ya era miembro: si nunca entró, reenviar la invitación (p. ej. el primer envío falló); si no, 409.
+  const isNew = !!inserted?.results.length;
+  if (!isNew && member.last_login_at !== null) return c.json({ error: "already_member" }, 409);
 
   const link = `${new URL(c.req.url).origin}/`;
-  const roleLabel = body.role === "owner" ? "propietario" : "editor";
+  const roleLabel = member.role === "owner" ? "propietario" : "editor";
   const inviter = user.name || user.email;
   let emailed = true;
   try {
@@ -74,7 +75,7 @@ members.post("/", async (c) => {
     console.error(`[members] invitación a ${email}:`, err);
     emailed = false;
   }
-  return c.json<InviteResponse>({ member, emailed }, 201);
+  return c.json<InviteResponse>({ member, emailed }, isNew ? 201 : 200);
 });
 
 members.patch("/:userId", async (c) => {

@@ -141,7 +141,8 @@ sites.post("/", requireAuth, async (c) => {
   const configPath = str(body.config_path, "cms.config.json");
   const name = str(body.name, "");
   if (!repo || !REPO_RE.test(repo) || !branch || !BRANCH_RE.test(branch)) return c.json({ error: "invalid_request" }, 400);
-  if (!configPath || !PATH_RE.test(configPath) || name === null || name.length > 100)
+  // Sin caracteres de control: el nombre va en el asunto del email de invitación.
+  if (!configPath || !PATH_RE.test(configPath) || name === null || name.length > 100 || /[\x00-\x1f\x7f]/.test(name))
     return c.json({ error: "invalid_request" }, 400);
 
   const installationId = await findInstallation(c.env, repo);
@@ -149,20 +150,29 @@ sites.post("/", requireAuth, async (c) => {
   const config = await readConfig(c.env, { installationId, repo, branch }, configPath);
   const id = config.site?.id;
   if (typeof id !== "string" || !slugRe.test(id)) return c.json({ error: "invalid_config" }, 422);
-  if (config.site.repo?.toLowerCase() !== repo.toLowerCase() || config.site.branch !== branch)
+  if (typeof config.site.repo !== "string" || typeof config.site.branch !== "string")
+    return c.json({ error: "invalid_config" }, 422);
+  if (config.site.repo.toLowerCase() !== repo.toLowerCase() || config.site.branch !== branch)
     return c.json({ error: "config_mismatch" }, 422);
 
-  const exists = await c.env.DB.prepare("SELECT 1 FROM sites WHERE id = ? OR (repo = ? AND branch = ?)")
+  // GitHub ignora mayúsculas en owner/name: el duplicado se busca sin distinguirlas.
+  const exists = await c.env.DB.prepare("SELECT 1 FROM sites WHERE id = ? OR (LOWER(repo) = LOWER(?) AND branch = ?)")
     .bind(id, repo, branch)
     .first();
   if (exists) return c.json({ error: "site_exists" }, 409);
-  const site = { id, name: name || id, repo, branch };
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      "INSERT INTO sites (id, name, repo, branch, config_path, installation_id) VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind(id, site.name, repo, branch, configPath, installationId),
-    c.env.DB.prepare("INSERT INTO memberships (user_id, site_id, role) VALUES (?, ?, 'owner')").bind(c.var.user.id, id),
-  ]);
+  const site = { id, name: name || id, repo: config.site.repo, branch };
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        "INSERT INTO sites (id, name, repo, branch, config_path, installation_id) VALUES (?, ?, ?, ?, ?, ?)",
+      ).bind(id, site.name, site.repo, branch, configPath, installationId),
+      c.env.DB.prepare("INSERT INTO memberships (user_id, site_id, role) VALUES (?, ?, 'owner')").bind(c.var.user.id, id),
+    ]);
+  } catch (err) {
+    // Dos altas simultáneas: la segunda choca con PRIMARY KEY / UNIQUE (repo, branch).
+    if (String(err).includes("UNIQUE constraint failed")) return c.json({ error: "site_exists" }, 409);
+    throw err;
+  }
   return c.json<SitesResponse["sites"][number]>({ ...site, role: "owner" }, 201);
 });
 
