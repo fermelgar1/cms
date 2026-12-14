@@ -6,6 +6,7 @@ import {
   type CmsCollection,
   type CmsConfig,
   type CollectionEntriesResponse,
+  type CreateSiteRequest,
   type ConflictResponse,
   type ContentFile,
   type FolderEntry,
@@ -19,6 +20,7 @@ import {
 } from "../shared/types";
 import { requireAuth, type AuthEnv } from "./auth";
 import { listMedia, uploadMedia } from "./media";
+import { members } from "./members";
 import { isMarkdownContent, parseMarkdown, serializeMarkdown } from "./frontmatter";
 import {
   branchState,
@@ -40,8 +42,10 @@ type SitesEnv = { Bindings: AuthEnv["Bindings"]; Variables: AuthEnv["Variables"]
 const MAX_MESSAGE = 200;
 const MAX_CHANGES = 100;
 const BRANCH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const REPO_RE = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+const PATH_RE = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.json$/;
 
-/** Carga el sitio si el usuario es miembro y resuelve (y guarda) la instalación de la app. */
+/** Carga el sitio si el usuario es miembro (solo D1). */
 const loadSite = createMiddleware<SitesEnv>(async (c, next) => {
   const site = await c.env.DB.prepare(
     `SELECT s.id, s.name, s.repo, s.branch, s.config_path, s.installation_id, m.role
@@ -50,13 +54,18 @@ const loadSite = createMiddleware<SitesEnv>(async (c, next) => {
     .bind(c.req.param("siteId"), c.var.user.id)
     .first<SiteRow>();
   if (!site) return c.json({ error: "site_not_found" }, 404);
+  c.set("site", site);
+  await next();
+});
 
+/** Resuelve (y guarda) la instalación de la GitHub App en el repo del sitio. */
+const loadRepo = createMiddleware<SitesEnv>(async (c, next) => {
+  const { site } = c.var;
   if (site.installation_id === null) {
     site.installation_id = await findInstallation(c.env, site.repo);
     if (site.installation_id === null) return c.json({ error: "app_not_installed" }, 409);
     await c.env.DB.prepare("UPDATE sites SET installation_id = ? WHERE id = ?").bind(site.installation_id, site.id).run();
   }
-  c.set("site", site);
   c.set("ref", { installationId: site.installation_id, repo: site.repo, branch: site.branch });
   await next();
 });
@@ -121,7 +130,56 @@ sites.get("/", requireAuth, async (c) => {
   return c.json<SitesResponse>({ sites: results });
 });
 
+// #6: alta de un sitio (solo admins). Se valida que la app esté instalada y que el contrato del repo
+// declare este mismo repo y rama; el id del sitio es `site.id` del contrato y quien lo registra queda como owner.
+sites.post("/", requireAuth, async (c) => {
+  if (!c.var.user.is_admin) return c.json({ error: "forbidden" }, 403);
+  const body = await c.req.json<Partial<CreateSiteRequest>>().catch(() => ({}) as Partial<CreateSiteRequest>);
+  const str = (v: unknown, def: string) => (v === undefined || v === "" ? def : typeof v === "string" ? v.trim() : null);
+  const repo = str(body.repo, "");
+  const branch = str(body.branch, "main");
+  const configPath = str(body.config_path, "cms.config.json");
+  const name = str(body.name, "");
+  if (!repo || !REPO_RE.test(repo) || !branch || !BRANCH_RE.test(branch)) return c.json({ error: "invalid_request" }, 400);
+  // Sin caracteres de control: el nombre va en el asunto del email de invitación.
+  if (!configPath || !PATH_RE.test(configPath) || name === null || name.length > 100 || /[\x00-\x1f\x7f]/.test(name))
+    return c.json({ error: "invalid_request" }, 400);
+
+  const installationId = await findInstallation(c.env, repo);
+  if (installationId === null) return c.json({ error: "app_not_installed" }, 409);
+  const config = await readConfig(c.env, { installationId, repo, branch }, configPath);
+  const id = config.site?.id;
+  if (typeof id !== "string" || !slugRe.test(id)) return c.json({ error: "invalid_config" }, 422);
+  if (typeof config.site.repo !== "string" || typeof config.site.branch !== "string")
+    return c.json({ error: "invalid_config" }, 422);
+  if (config.site.repo.toLowerCase() !== repo.toLowerCase() || config.site.branch !== branch)
+    return c.json({ error: "config_mismatch" }, 422);
+
+  // GitHub ignora mayúsculas en owner/name: el duplicado se busca sin distinguirlas.
+  const exists = await c.env.DB.prepare("SELECT 1 FROM sites WHERE id = ? OR (LOWER(repo) = LOWER(?) AND branch = ?)")
+    .bind(id, repo, branch)
+    .first();
+  if (exists) return c.json({ error: "site_exists" }, 409);
+  const site = { id, name: name || id, repo: config.site.repo, branch };
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        "INSERT INTO sites (id, name, repo, branch, config_path, installation_id) VALUES (?, ?, ?, ?, ?, ?)",
+      ).bind(id, site.name, site.repo, branch, configPath, installationId),
+      c.env.DB.prepare("INSERT INTO memberships (user_id, site_id, role) VALUES (?, ?, 'owner')").bind(c.var.user.id, id),
+    ]);
+  } catch (err) {
+    // Dos altas simultáneas: la segunda choca con PRIMARY KEY / UNIQUE (repo, branch).
+    if (String(err).includes("UNIQUE constraint failed")) return c.json({ error: "site_exists" }, 409);
+    throw err;
+  }
+  return c.json<SitesResponse["sites"][number]>({ ...site, role: "owner" }, 201);
+});
+
+// Orden importa: /members solo necesita la membresía (D1); el resto además el repo vía la GitHub App.
 sites.use("/:siteId/*", requireAuth, loadSite);
+sites.route("/:siteId/members", members);
+sites.use("/:siteId/*", loadRepo);
 
 sites.get("/:siteId/config", async (c) => {
   const { site, ref } = c.var;
@@ -249,7 +307,7 @@ sites.onError(async (err, c) => {
   if (err instanceof SyntaxError) return c.json({ error: "invalid_json_in_repo" }, 422);
   if (!(err instanceof GitHubError)) throw err;
   // La app se desinstaló o reinstaló: olvidar el id para volver a buscarlo en la próxima petición.
-  if (err.code === "app_not_installed")
+  if (err.code === "app_not_installed" && c.req.param("siteId"))
     await c.env.DB.prepare("UPDATE sites SET installation_id = NULL WHERE id = ?").bind(c.req.param("siteId")).run();
   return c.json({ error: err.code }, err.status as ContentfulStatusCode);
 });

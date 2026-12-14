@@ -7,6 +7,7 @@ import {
   type MediaItem,
   type MediaListResponse,
   type SiteConfigResponse,
+  type SitesResponse,
 } from "../shared/types";
 import { ApiError, errorMessage, get, uploadMedia } from "./api";
 import { FolderCollection } from "./Folder";
@@ -71,8 +72,15 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
   const [dirty, setDirty] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [version, setVersion] = useState(0); // remonta los editores tras publicar o descartar
+  const [sites, setSites] = useState<SitesResponse["sites"]>([]);
   const pending = usePending(siteId);
   const pendingCount = Object.keys(pending).length;
+
+  useEffect(() => {
+    get<SitesResponse>("/api/sites")
+      .then((d) => setSites(d.sites))
+      .catch(() => {}); // el selector es opcional; los errores del sitio los muestra /config
+  }, []);
 
   useEffect(() => {
     get<Loaded>(`/api/sites/${encodeURIComponent(siteId)}/config`)
@@ -109,11 +117,38 @@ export function Editor({ siteId, navigate }: { siteId: string; navigate: (to: st
         >
           ← Sitios
         </a>
-        <h1 className="font-semibold">{data.site.name}</h1>
+        {sites.length > 1 ? (
+          <select
+            aria-label="Sitio"
+            value={siteId}
+            onChange={(e) => {
+              const to = `/sites/${encodeURIComponent(e.target.value)}`;
+              leave(() => navigate(to));
+            }}
+            className="rounded border border-gray-300 px-2 py-1 font-semibold"
+          >
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <h1 className="font-semibold">{data.site.name}</h1>
+        )}
         <span className="text-xs text-gray-500">
           {data.site.repo} · rama <code>{data.site.branch}</code>
         </span>
         <div className="ml-auto flex items-center gap-3">
+          {data.site.role === "owner" && (
+            <a
+              href={`/sites/${encodeURIComponent(siteId)}/members`}
+              onClick={(e) => (e.preventDefault(), leave(() => navigate(`/sites/${encodeURIComponent(siteId)}/members`)))}
+              className="text-sm text-gray-500 hover:text-gray-900"
+            >
+              Miembros
+            </a>
+          )}
           {data.config.collections.length > 1 && (
             <select
               aria-label="Colección"

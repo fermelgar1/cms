@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { MeResponse, SessionUser, SitesResponse } from "../shared/types";
+import type { CreateSiteRequest, MeResponse, SessionUser, SitesResponse } from "../shared/types";
 import { errorMessage as message, get, post } from "./api";
 import { Editor } from "./Editor";
+import { Members } from "./Members";
 
-// Rutas: /login/verify (magic link), / (sitios del usuario), /sites/:id (editor).
+// Rutas: /login/verify (magic link), / (sitios del usuario), /sites/:id (editor), /sites/:id/members.
 export function App() {
   const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
   const [path, setPath] = useState(location.pathname);
@@ -25,8 +26,15 @@ export function App() {
 
   if (path === "/login/verify") return <Verify />;
 
-  const siteMatch = /^\/sites\/([^/]+)\/?$/.exec(path);
-  if (user && siteMatch) return <Editor siteId={decodeURIComponent(siteMatch[1]!)} navigate={navigate} />;
+  const siteMatch = /^\/sites\/([^/]+)(\/members)?\/?$/.exec(path);
+  if (user && siteMatch) {
+    const siteId = decodeURIComponent(siteMatch[1]!);
+    return siteMatch[2] ? (
+      <Members key={siteId} siteId={siteId} user={user} navigate={navigate} />
+    ) : (
+      <Editor key={siteId} siteId={siteId} navigate={navigate} />
+    );
+  }
 
   return (
     <main className="mx-auto max-w-xl p-8 font-sans">
@@ -146,6 +154,8 @@ function Home({
       .catch((e) => setError(message(e)));
   }, []);
 
+  const open = (id: string) => navigate(`/sites/${encodeURIComponent(id)}`);
+
   return (
     <div className="mt-6">
       <h2 className="text-sm font-semibold text-gray-700">Tus sitios</h2>
@@ -163,7 +173,7 @@ function Home({
             <li key={s.id}>
               <a
                 href={`/sites/${encodeURIComponent(s.id)}`}
-                onClick={(e) => (e.preventDefault(), navigate(`/sites/${encodeURIComponent(s.id)}`))}
+                onClick={(e) => (e.preventDefault(), open(s.id))}
                 className="block px-4 py-3 hover:bg-gray-50"
               >
                 <span className="font-medium">{s.name}</span>
@@ -175,6 +185,7 @@ function Home({
           ))}
         </ul>
       )}
+      {user.is_admin === 1 && <AddSite onAdded={(s) => open(s.id)} />}
       <p className="mt-8 text-sm text-gray-600">
         Sesión iniciada como <strong>{user.email}</strong>.{" "}
         <button onClick={() => post("/api/auth/logout").then(onLogout)} className="underline">
@@ -182,5 +193,64 @@ function Home({
         </button>
       </p>
     </div>
+  );
+}
+
+/** #6: alta de un sitio (solo admins). El id y la validación salen del cms.config.json del repo. */
+function AddSite({ onAdded }: { onAdded: (site: SitesResponse["sites"][number]) => void }) {
+  const [form, setForm] = useState<Required<CreateSiteRequest>>({ repo: "", branch: "main", config_path: "cms.config.json", name: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = (key: keyof CreateSiteRequest, label: string, placeholder?: string, required?: boolean) => (
+    <label className="flex flex-col gap-1 text-xs text-gray-600">
+      {label}
+      <input
+        required={required}
+        placeholder={placeholder}
+        value={form[key]}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+        className="rounded border border-gray-300 px-2 py-1.5 text-sm"
+      />
+    </label>
+  );
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      onAdded(await post<SitesResponse["sites"][number]>("/api/sites", form));
+    } catch (err) {
+      setError(message(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="mt-6 rounded border border-gray-200 px-4 py-3">
+      <summary className="cursor-pointer text-sm font-semibold text-gray-700">Registrar un sitio</summary>
+      <form onSubmit={submit} className="mt-3 grid grid-cols-2 gap-3">
+        {field("repo", "Repositorio", "owner/nombre", true)}
+        {field("branch", "Rama", "main")}
+        {field("config_path", "Contrato", "cms.config.json")}
+        {field("name", "Nombre (opcional)", "site.id del contrato")}
+        <p className="col-span-2 text-xs text-gray-500">
+          La GitHub App debe estar instalada en el repo y su cms.config.json debe declarar ese mismo repo y rama. Quedarás como
+          propietario.
+        </p>
+        <button
+          type="submit"
+          disabled={busy}
+          className="col-span-2 rounded bg-gray-900 px-3 py-2 text-sm text-white disabled:opacity-50"
+        >
+          {busy ? "Validando…" : "Registrar"}
+        </button>
+        {error && (
+          <p className="col-span-2 text-sm text-red-600" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </details>
   );
 }

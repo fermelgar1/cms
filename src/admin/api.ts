@@ -23,6 +23,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 
 export const post = <T,>(path: string, body?: unknown) => api<T>("POST", path, body);
 export const get = <T,>(path: string) => api<T>("GET", path);
+export const patch = <T,>(path: string, body?: unknown) => api<T>("PATCH", path, body);
+export const del = <T,>(path: string) => api<T>("DELETE", path);
 
 /** Sube los bytes tal cual (Content-Type = tipo de la imagen); la API valida tipo, firma y tamaño. */
 export async function uploadMedia<T>(siteId: string, file: File): Promise<T> {
@@ -60,6 +62,12 @@ const ERRORS: Record<string, string> = {
   branch_not_found: "La rama del sitio no existe en el repositorio.",
   preview_not_configured: "El sitio no declara `preview` en cms.config.json.",
   invalid_request: "La petición no es válida.",
+  forbidden: "No tienes permiso para hacer esto.",
+  config_mismatch: "El cms.config.json del repositorio declara otro repo o rama en `site`.",
+  site_exists: "Ese sitio (o ese repo y rama) ya está registrado.",
+  already_member: "Esa persona ya es miembro del sitio.",
+  member_not_found: "Esa persona ya no es miembro del sitio.",
+  last_owner: "El sitio debe conservar al menos un propietario.",
 };
 
 export const errorMessage = (e: unknown) =>
