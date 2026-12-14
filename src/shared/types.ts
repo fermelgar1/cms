@@ -1,4 +1,4 @@
-// Tipos compartidos entre la API (Worker) y la Admin UI. Reflejan migrations/0001_init.sql y 0002_auth.sql.
+// Tipos compartidos entre la API (Worker) y la Admin UI. Reflejan migrations/0001…0004.
 
 export const ROLES = ["owner", "editor"] as const;
 export type Role = (typeof ROLES)[number];
@@ -9,6 +9,7 @@ export interface User {
   name: string | null;
   created_at: number;
   last_login_at: number | null;
+  is_admin: 0 | 1; // #6: puede registrar sitios
 }
 
 export interface Site {
@@ -45,7 +46,7 @@ export interface Session {
   expires_at: number;
 }
 
-export type SessionUser = Pick<User, "id" | "email" | "name">;
+export type SessionUser = Pick<User, "id" | "email" | "name" | "is_admin">;
 
 export interface MeResponse {
   user: SessionUser;
@@ -199,4 +200,38 @@ export interface FolderEntry {
 /** GET /api/sites/:id/collections/:name */
 export interface CollectionEntriesResponse {
   entries: FolderEntry[];
+}
+
+// ---------- #6 Multi-sitio ----------
+
+/** POST /api/sites (solo admins): el `id` sale de `site.id` del contrato; quien lo registra queda como owner. */
+export interface CreateSiteRequest {
+  repo: string; // owner/name
+  branch?: string; // por defecto main
+  config_path?: string; // por defecto cms.config.json
+  name?: string; // por defecto site.id del contrato
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  name: string | null;
+  role: Role;
+  last_login_at: number | null; // null = invitación aún no aceptada
+}
+
+/** GET /api/sites/:id/members (solo owners). */
+export interface MembersResponse {
+  members: Member[];
+}
+
+/** POST /api/sites/:id/members — crea el usuario si no existe y le envía la invitación por email. */
+export interface InviteRequest {
+  email: string;
+  role: Role;
+}
+
+export interface InviteResponse {
+  member: Member;
+  emailed: boolean;
 }

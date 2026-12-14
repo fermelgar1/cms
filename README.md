@@ -46,7 +46,8 @@ erDiagram
             TEXT email UK
             TEXT name
             INTEGER created_at
-            INTEGER last_login_at }
+            INTEGER last_login_at
+            INTEGER is_admin "registra sitios (#6)" }
     sites { TEXT id PK "slug = site.id del contrato"
             TEXT name
             TEXT repo "owner/name"
@@ -60,7 +61,7 @@ erDiagram
                   INTEGER created_at }
 ```
 
-Roles por sitio: un usuario puede ser `owner` de un sitio y `editor` de otro.
+Roles por sitio: un usuario puede ser `owner` de un sitio y `editor` de otro. Ambos editan y publican; el `owner` además gestiona miembros. `users.is_admin` (plataforma) solo sirve para registrar sitios.
 
 ## Desarrollo
 
@@ -115,6 +116,20 @@ El Worker se autentica como GitHub App (JWT RS256 → installation token limitad
 
 Local: crear una GitHub App de prueba (permisos *Contents: read & write*, *Metadata: read*), instalarla en el repo y poner `GITHUB_APP_ID` y `GITHUB_APP_PRIVATE_KEY` en `.dev.vars` (ver `.dev.vars.example`).
 
+### Sitios y miembros (#6)
+
+| Ruta | Qué hace |
+| --- | --- |
+| `GET /api/sites` | Sitios del usuario con su rol (selector de sitio en el editor) |
+| `POST /api/sites` | Solo admins. `{ repo, branch?, config_path?, name? }` → valida que la app esté instalada y que el contrato declare ese `site.repo`/`site.branch`; `id` = `site.id`. Quien lo registra queda como owner |
+| `GET /api/sites/:id/members` | Solo owners. Miembros con rol y `last_login_at` (null = invitación pendiente) |
+| `POST /api/sites/:id/members` | Solo owners. `{ email, role }` → crea el usuario si no existe, le da acceso y le envía un email de invitación (`emailed: false` si falló el envío) |
+| `PATCH /api/sites/:id/members/:userId` · `DELETE …` | Solo owners. Cambiar rol / quitar acceso; siempre queda al menos un owner (`409 last_owner`) |
+
+- Errores: `forbidden` (403), `config_mismatch` (422), `site_exists`, `already_member`, `last_owner` (409), `member_not_found` (404).
+- Primer admin: `UPDATE users SET is_admin = 1 WHERE email = '…'` (con `--local` o `--remote`).
+- La invitación no lleva token: el invitado entra con el magic link normal. En el plan gratis de Email solo llega a direcciones verificadas (ver Producción).
+
 ### Medios (R2)
 
 | Ruta | Qué hace |
@@ -134,7 +149,7 @@ https://cms.fernandomelgar.dev — Worker `cms` con D1 `cms`, R2 `cms-media`, em
 
 - Desplegar: `npm run deploy`. Migraciones nuevas: `npm run db:migrate:remote` antes del deploy.
 - Email en el plan gratis: solo llega a direcciones verificadas en Email Routing > Destination addresses; cada editor nuevo debe verificarse (o pasar a Workers Paid).
-- Alta de usuarios/sitios: los mismos `INSERT` de la sección de auth con `--remote`.
+- Alta de sitios y usuarios: desde la UI (admin → "Registrar un sitio"; owner → "Miembros"). Requiere `npm run db:migrate:remote` (0004) y marcar al admin con `is_admin = 1`.
 
 ## Hoja de ruta (fase 2)
 

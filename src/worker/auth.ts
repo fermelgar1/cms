@@ -10,7 +10,7 @@ const COOKIE = "cms_session";
 const TOKEN_TTL = 15 * 60; // 15 min
 const SESSION_TTL = 30 * 24 * 60 * 60; // 30 días
 const MAX_TOKENS_PER_WINDOW = 3; // por usuario cada TOKEN_TTL
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type AuthEnv = { Bindings: Env; Variables: { user: SessionUser } };
 
@@ -33,7 +33,7 @@ export const requireAuth = createMiddleware<AuthEnv>(async (c, next) => {
   const sid = await getSignedCookie(c, c.env.SESSION_SECRET, COOKIE);
   if (!sid) return c.json({ error: "unauthorized" }, 401);
   const user = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.email, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.id_hash = ? AND s.expires_at > ?`,
   )
     .bind(await sha256(sid), now())
